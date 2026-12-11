@@ -52,6 +52,65 @@
       </details>
     </section>
 
+    <section class="card" id="helperCard">
+      <h2>SnapBox Helper <small class="optional">optional</small></h2>
+      <p class="lead">SnapBox works without it. Install it only if you want to save videos from <b>YouTube and other video sites</b> (Vimeo, TikTok, X, Reddit…), <b>DASH streams</b>, or streams as <b>one MP4 file</b> with picture and sound. It's a small free program on your computer that uses yt-dlp, FFmpeg and Deno. <b>Install it once</b>: SnapBox then starts it by itself when you download, and it quits when it has nothing to do.</p>
+
+      <div id="helperStatus" class="status off">
+        <span class="dot"></span>
+        <span id="helperStatusText">Checking…</span>
+      </div>
+      <p id="helperDetails" class="hint"></p>
+
+      <div id="helperInstall" class="note install-steps" hidden>
+        <div class="os-mac">
+          <b>Install it once on your Mac:</b>
+          <ol>
+            <li>In Finder, open the SnapBox folder and double-click <b>Install SnapBox Helper (Mac)</b>.</li>
+            <li>If macOS says it can't open it (it's not from the App Store): click <b>Done</b>, open <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>, then <b>Open</b>. On macOS 14 or older, right-click the file and choose <b>Open</b> instead.</li>
+            <li>A window shows the steps. It downloads yt-dlp, FFmpeg and Deno if you don't have them (about 250 MB, once). If macOS offers to install developer tools (for Python), click <b>Install</b>, then double-click the file again.</li>
+            <li>When it says <i>Done</i>, close the window and click <b>Check again</b> here.</li>
+          </ol>
+        </div>
+        <div class="os-win">
+          <b>Install it once on Windows:</b>
+          <ol>
+            <li>Make sure the SnapBox folder is unzipped (right-click the ZIP → <b>Extract All</b>).</li>
+            <li>Double-click <b>Install SnapBox Helper (Windows)</b>. If Windows says <i>Windows protected your PC</i>, click <b>More info → Run anyway</b>.</li>
+            <li>If Python isn't installed, it offers to install it: press <b>Y</b>, then double-click the file again when it's done.</li>
+            <li>A window shows the steps. It downloads yt-dlp, FFmpeg and Deno if you don't have them (about 250 MB, once). When it says <i>Done</i>, click <b>Check again</b> here.</li>
+          </ol>
+        </div>
+        <div class="os-linux">
+          <b>Install it once on Linux:</b> in a terminal, in the SnapBox folder, run <code>python3 helper/snapbox_helper.py --install</code>. It downloads yt-dlp, FFmpeg and Deno if you don't have them. Then click <b>Check again</b> here.
+        </div>
+      </div>
+
+
+      <label class="check">
+        <input type="checkbox" id="helperForVideos" checked>
+        <span>When the helper is running, <b>Download</b> sends videos and streams to it. <small>Off: only DASH streams go to the helper; the rest is saved by the browser.</small></span>
+      </label>
+
+
+      <details class="advanced">
+        <summary>More about the helper</summary>
+        <label class="field">
+          <span class="label">Helper address <small>(only on this computer)</small></span>
+          <input id="helperUrl" placeholder="http://127.0.0.1:47823" spellcheck="false" autocomplete="off">
+        </label>
+        <p class="hint">It saves to the <b>SnapBox</b> folder in your Downloads. To remove it, double-click <b>Uninstall SnapBox Helper</b> (Mac or Windows) in the SnapBox folder; your videos stay.</p>
+        <p class="hint">Its log: <span class="os-mac"><code>~/Library/Logs/SnapBoxHelper.log</code></span><span class="os-win"><code>%LOCALAPPDATA%\SnapBox\helper.log</code></span><span class="os-linux"><code>~/.local/share/snapbox/helper.log</code></span>.</p>
+        <p class="hint">It answers only this copy of SnapBox, whose ID is <code id="extId"></code>. If you changed the <code>key</code> in manifest.json, install it from a terminal with <code id="helperCmd"></code>.</p>
+      </details>
+
+      <div class="row">
+        <button id="helperSave" type="button" class="primary">Save</button>
+        <button id="helperCheck" type="button" class="ghost">Check again</button>
+        <span id="helperMessage" class="message" role="status"></span>
+      </div>
+    </section>
+
     <section class="card small">
       <h2>What the extension can do with your Drive</h2>
       <ul>

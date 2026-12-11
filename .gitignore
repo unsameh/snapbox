@@ -15,3 +15,7 @@ credentials*.json
 *.crx
 *.pem
 *.zip
+
+# Python
+__pycache__/
+*.pyc

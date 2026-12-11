@@ -1,7 +1,8 @@
 // SnapBox — content script.
 // Scans the page for <audio>, <video>, <source>, images and links to media
-// files, and reports them to the background worker. Rescans when the page
-// changes. For images it reports the largest version the page offers.
+// files, and the addresses of stream manifests (HLS .m3u8, DASH .mpd), and
+// reports them to the background worker. Rescans when the page changes. For
+// images it reports the largest version the page offers.
 
 (() => {
   if (window.__mediaFetcherLoaded) return;
@@ -22,6 +23,14 @@
   const MEDIA_HINT = /\.(?:mp3|m4a|aac|wav|ogg|oga|opus|flac|weba|mp4|m4v|webm|mov|mkv|ogv)/i;
   const MAX_SCRIPT_CHARS = 2_000_000;
 
+  // A stream's manifest address in an attribute or in script data.
+  const MANIFEST_URL_IN_TEXT =
+    /(?:https?:\/\/|\/)[^\s"'<>()\\]+?\.(?:m3u8|mpd)(?:\?[^\s"'<>()\\,;]*)?(?=$|[\s"'<>()\\,;])/gi;
+  const MANIFEST_HINT = /\.(?:m3u8|mpd)/i;
+  const MANIFEST_EXT = /\.(m3u8|mpd)$/i;
+  const MANIFEST_TYPE = /mpegurl|dash\+xml/i;
+  const MAX_MANIFESTS = 30; // per scan: script data can list a whole catalogue
+
   /** A readable name for something found in an attribute: nearest heading or label. */
   function nearbyLabel(el) {
     const own = el.getAttribute('title') || el.getAttribute('aria-label');
@@ -34,11 +43,16 @@
   function kindFromUrl(url) {
     try {
       const path = new URL(url).pathname;
+      if (MANIFEST_EXT.test(path)) return 'stream';
       if (AUDIO_EXT.test(path)) return 'audio';
       if (VIDEO_EXT.test(path)) return 'video';
       if (IMAGE_EXT.test(path)) return 'image';
     } catch {}
     return null;
+  }
+
+  function streamUrl(url) {
+    try { return MANIFEST_EXT.test(new URL(url, location.href).pathname); } catch { return false; }
   }
 
   function labelFor(el) {
@@ -113,9 +127,18 @@
         try { poster = new URL(el.poster, location.href).href; } catch {}
       }
       const extra = poster ? { poster } : {};
-      add(el.currentSrc || el.getAttribute('src'), kind, label, extra);
-      for (const s of el.querySelectorAll('source[src]')) add(s.src, kind, label, extra);
+      const own = el.currentSrc || el.getAttribute('src');
+      add(own, own && streamUrl(own) ? 'stream' : kind, label, extra);
+      for (const s of el.querySelectorAll('source[src]')) {
+        add(s.src, streamUrl(s.src) || MANIFEST_TYPE.test(s.type) ? 'stream' : kind, label, extra);
+      }
     }
+    let manifests = 0;
+    const addManifest = (rawUrl, label) => {
+      if (manifests >= MAX_MANIFESTS) return;
+      manifests++;
+      add(rawUrl, 'stream', label);
+    };
 
     for (const img of document.images) {
       // Wait for it to load so tiny icons can be told apart (the load event rescans),
@@ -145,8 +168,12 @@
     for (const el of document.body ? document.body.querySelectorAll('*') : []) {
       for (const attr of el.attributes) {
         if (attr.name === 'src' || attr.name === 'href' || attr.name === 'srcset') continue; // handled above
-        const value = attr.value;
-        if (value.length < 6 || !MEDIA_HINT.test(value)) continue;
+        if (attr.value.length < 6) continue;
+        const value = attr.value.replace(/\\u002F/gi, '/').replace(/\\\//g, '/'); // JSON-escaped slashes
+        if (MANIFEST_HINT.test(value)) {
+          for (const m of value.matchAll(MANIFEST_URL_IN_TEXT)) addManifest(m[0], nearbyLabel(el));
+        }
+        if (!MEDIA_HINT.test(value)) continue;
         for (const m of value.matchAll(MEDIA_URL_IN_TEXT)) {
           const kind = kindFromUrl(new URL(m[0], location.href).href);
           if (kind === 'audio' || kind === 'video') add(m[0], kind, nearbyLabel(el));
@@ -157,8 +184,15 @@
       if (scannedScripts.has(script)) continue;
       scannedScripts.add(script);
       const text = script.textContent;
-      if (!text || text.length > MAX_SCRIPT_CHARS || !MEDIA_HINT.test(text)) continue;
+      if (!text || text.length > MAX_SCRIPT_CHARS) continue;
+      const hasMedia = MEDIA_HINT.test(text);
+      const hasManifest = MANIFEST_HINT.test(text);
+      if (!hasMedia && !hasManifest) continue;
       const unescaped = text.replace(/\\u002F/gi, '/').replace(/\\\//g, '/'); // JSON-escaped slashes
+      if (hasManifest) {
+        for (const m of unescaped.matchAll(MANIFEST_URL_IN_TEXT)) addManifest(m[0], '');
+      }
+      if (!hasMedia) continue;
       for (const m of unescaped.matchAll(MEDIA_URL_IN_TEXT)) {
         let url;
         try { url = new URL(m[0], location.href).href; } catch { continue; }
@@ -478,9 +512,10 @@
     // Players that stream (YouTube and most big video sites) feed the <video>
     // from a blob: address in small pieces; there's no whole file to save.
     if (msg?.type === 'stream-info') {
+      const players = [...document.querySelectorAll('video')];
       const streamed = [...document.querySelectorAll('video, audio')]
         .filter((el) => (el.currentSrc || el.src || '').startsWith('blob:')).length;
-      sendResponse({ streamed, host: location.hostname });
+      sendResponse({ streamed, videos: players.length, host: location.hostname });
       return;
     }
     if (msg?.type === 'rescan') {

@@ -2,17 +2,85 @@
 
 # SnapBox Media
 
-A Chrome/Brave extension (Manifest V3) that finds sounds, videos and images on the page you're viewing, lets you preview sounds, and downloads them or saves them to your Google Drive.
+A Chrome, Brave and Edge extension (Manifest V3, Mac, Windows and Linux) that finds sounds, videos, images and video streams (HLS and DASH) on the page you're viewing, lets you preview sounds, and downloads them or saves them to your Google Drive. With the optional **SnapBox Helper** (a small program on your computer that uses yt-dlp and FFmpeg), streams are saved as one MP4 file with live progress, and videos from YouTube and other sites yt-dlp knows can be saved at the quality you pick.
 
-## Install (unpacked)
+## Install
 
-0. Download this repository (**Code → Download ZIP** on GitHub) and unzip it
-1. Open `chrome://extensions` (or `brave://extensions`)
-2. Turn on **Developer mode** (top right)
-3. Click **Load unpacked** and pick the unzipped folder (the one with `manifest.json`)
-4. Pin the extension from the puzzle-piece menu
+SnapBox has two parts. Only the first one is needed:
+
+| Part | What it is | Install |
+|---|---|---|
+| **SnapBox extension** | The popup, the list, the buttons | Load the folder in your browser (below). Nothing else to install. |
+| **SnapBox Helper** *(optional)* | A small program on your computer that runs yt-dlp, FFmpeg and Deno for the extension | Only if you want YouTube and other video sites, DASH streams, or one-file MP4s. Double-click an installer once. |
+
+Why a separate program: browsers don't let extensions run programs on your computer, and yt-dlp and FFmpeg are programs. So the helper does that part, and the extension asks it.
+
+### 1. The extension (Mac, Windows, Linux)
+
+Works in Chrome, Brave, Edge and other Chromium browsers.
+
+1. Download this repository: on GitHub, **Code → Download ZIP**. Unzip it (Windows: right-click the ZIP → **Extract All**), for example into your home or Documents folder. Keep the folder: the browser loads the extension from it.
+2. Open the extensions page: `chrome://extensions` (Brave: `brave://extensions`, Edge: `edge://extensions`).
+3. Turn on **Developer mode** (top right; in Edge, on the left).
+4. Click **Load unpacked** and pick the unzipped folder (the one with `manifest.json`).
+5. Click the puzzle-piece icon in the toolbar and pin **SnapBox**.
 
 Tabs that were already open before installing need a reload so the page scanner runs in them. After updating the files, press the reload icon on the extension's card.
+
+That's all you need for sounds, images, video files and HLS streams, previews, and Save to Google Drive.
+
+### 2. SnapBox Helper (optional)
+
+| You want to save… | Needs the helper? |
+|---|---|
+| Sounds, images, video files | No |
+| HLS streams (`.m3u8`) | No (the browser joins them; with the helper you get one MP4) |
+| DASH streams (`.mpd`) | **Yes** |
+| YouTube, Vimeo, TikTok, X, Reddit and other video sites | **Yes** |
+| Picture and sound in one MP4 file | **Yes** |
+
+The popup tells you when a page needs it, and **Settings → SnapBox Helper** shows the steps for your computer.
+
+What the installer does, once:
+
+- copies the helper to its own folder (Mac: `~/Library/Application Support/SnapBox`, Windows: `%LOCALAPPDATA%\SnapBox`, Linux: `~/.local/share/snapbox`);
+- uses yt-dlp, FFmpeg and Deno if you have them, and otherwise downloads the official builds (about 250 MB in all), each checked against its published checksum. The yt-dlp it downloads keeps itself up to date;
+- registers the helper with Chrome, Brave, Edge, Chromium, Vivaldi (and Arc on Mac), so they may start it for SnapBox, and only for SnapBox;
+- starts it once to make sure it works.
+
+After that you never start it yourself: the browser starts it in the background when SnapBox needs it, and it quits after 15 minutes with nothing to do. No window stays open and nothing runs at login. The **green dot** next to "N found" in the popup means it's ready. Files are saved in the **SnapBox** folder in your Downloads.
+
+#### On a Mac
+
+1. In **Finder**, open the SnapBox folder and double-click **Install SnapBox Helper (Mac)**.
+2. If macOS says it can't open the file (it's not from the App Store):
+   - **macOS 15 Sequoia or newer:** click **Done**, open **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to the message, then **Open**.
+   - **macOS 14 or older:** right-click the file, choose **Open**, then **Open** again.
+3. A Terminal window shows the steps. If macOS offers to install the developer tools (that's how it gets Python), click **Install**, wait, then double-click the file again.
+4. When it says **Done**, close the window and reload SnapBox in `chrome://extensions`.
+
+The first time a video is saved, macOS may ask whether Python can use your Downloads folder: click **Allow**.
+
+#### On Windows (10 and 11)
+
+1. Make sure the SnapBox folder is unzipped (right-click the ZIP → **Extract All**). The installer doesn't work from inside the ZIP.
+2. Double-click **Install SnapBox Helper (Windows)**. If Windows says *Windows protected your PC*, click **More info → Run anyway** (the file is a plain text script; you can open it in Notepad to read it first).
+3. If Python isn't installed, it offers to install it with winget: press **Y**, wait, then double-click the installer again. Without winget, get Python from <https://www.python.org/downloads/> and tick **Add python.exe to PATH** in its installer.
+4. A window shows the steps. When it says **Done**, press a key to close it and reload SnapBox in `chrome://extensions`.
+
+#### On Linux
+
+In a terminal, in the SnapBox folder:
+
+```bash
+python3 helper/snapbox_helper.py --install
+```
+
+It needs Python 3.8+ and `curl` (both usually there). Then reload SnapBox in `chrome://extensions`.
+
+#### Removing it
+
+Double-click **Uninstall SnapBox Helper (Mac)** or **Uninstall SnapBox Helper (Windows)**, or run `python3 helper/snapbox_helper.py --uninstall`. It removes the helper, its registration with the browsers, and the yt-dlp, FFmpeg and Deno it downloaded. Your saved videos stay. The extension keeps working without it.
 
 ## The popup
 
@@ -28,6 +96,9 @@ Tabs that were already open before installing need a reload so the page scanner 
 - **Hide <100 KB** hides tiny clips like UI sounds (files of unknown size stay visible).
 - **Save to Drive** (Google Drive logo, on each row and in the footer) uploads to your Google Drive. See [Save to Google Drive](#save-to-google-drive).
 - **Rescan** scans the page again; **Clear** empties this tab's list. The gear opens **Settings**.
+- **Sound only** at the end of a video's quality menu saves just the sound, as MP3 or M4A (with SnapBox Helper). See [Save the sound only](#save-the-sound-only).
+- **✂ Part** under a video's name saves only a part of it, from one time to another (with SnapBox Helper). See [Save only a part](#save-only-a-part-of-a-video).
+- A **green dot** next to the count means SnapBox Helper is running (hover it for details, click it for its settings). See [SnapBox Helper](#snapbox-helper).
 
 The toolbar badge counts sounds on the current tab. Lists reset when the tab goes to a new page.
 
@@ -44,23 +115,109 @@ Click the **wand** at the top of the popup, then click something on the page: a 
 - **Streamed players** (the video comes in pieces, like on Pinterest) are matched to what SnapBox found for them: the whole file if the site also has one, or the stream itself. If SnapBox hasn't found it yet, let the video play a moment and try again.
 - It doesn't work on pages SnapBox can't read, like `brave://` pages or the Web Store. If the page was open before you installed or reloaded SnapBox, reload the page first.
 
-## Streamed videos (HLS)
+## Streamed videos (HLS and DASH)
 
-Many sites (Pinterest, news and course sites) don't play one video file. The player reads a playlist (`.m3u8`) and loads the video in short pieces. SnapBox reads that playlist and joins the pieces back into one file.
+Many sites (Pinterest, news and course sites) don't play one video file. The player reads a playlist (HLS `.m3u8`) or manifest (DASH `.mpd`) and loads the video in short pieces, often in several qualities. SnapBox reads it and saves the video as one file.
 
-- Streams show up once the video starts playing, as one row per video named after the page, with an **HLS** tag and "stream in pieces · 720p · 0:42". SnapBox picks the best quality and skips the other quality levels.
+- **How streams are found:** from the network once the video starts playing, and from the page itself: a `<video>` or `<source>` whose address is a `.m3u8`/`.mpd`, and manifest addresses in the page's attributes or script data (including JSON-escaped `https:\/\/…`). Each stream is checked before it's listed.
+- Each stream is one row named after the page, tagged **HLS** or **DASH**, with its length. The small pieces the player loads (`video_720p_12.m4v`, `segment-5.ts`…) are hidden once SnapBox has the stream itself, so the list stays short.
+- **Quality:** when the stream offers several, a menu on the row (`1080p ▾`) lists them; hover an entry for its size and bitrate. The best is used unless you pick another, and your choice applies to **Download**.
+- **With SnapBox Helper running**, Download sends the stream to it: yt-dlp saves it as **one MP4** (picture and sound together). The button shows the progress (`42% · Stop`), and the **Helper downloads** panel above the list shows each download with its speed and time left. When it's done the button turns green and says **Show**: click it (or the folder icon in the panel) to see the file in Finder. **Clear finished** empties the panel; the files stay.
+- **Without the helper**, HLS streams are joined in the browser, and DASH streams can't be downloaded (the button says why).
+
+## YouTube and other video sites (with the helper)
+
+Some sites never load a stream file SnapBox could see: YouTube, for one, fetches its video in small pieces of one big file. yt-dlp knows those sites (YouTube, Vimeo, Dailymotion, TikTok, X, Reddit, SoundCloud and many more), so SnapBox asks it about the page itself.
+
+This needs the optional [SnapBox Helper](#2-snapbox-helper-optional). Without it, the popup shows a note on these sites with a link to the install steps; everything else keeps working.
+
+1. Open the video's page, for example a YouTube video.
+2. Open the SnapBox popup. With SnapBox Helper installed, a row for the page appears at the top: first **Looking…** while yt-dlp reads the page (a few seconds), then the video's title, picture, length and a **quality menu** with what the site offers (for YouTube often 2160p down to 144p).
+3. Pick a quality and click **Download**. The progress shows on the button and in the **Helper downloads** panel, and the video is saved in **~/Downloads/SnapBox** as one MP4 with picture and sound.
+
+Notes:
+
+- SnapBox prefers H.264 video, which every Mac and phone plays. Above 1080p, YouTube offers only VP9 or AV1: those save as MP4 when the codec allows it, otherwise as WebM or MKV (open them with VLC or IINA).
+- Only the one video is saved, even when the page is part of a playlist.
+- You can save just a part of it: see [Save only a part](#save-only-a-part-of-a-video).
+- Not saved: DRM-protected videos, live streams, and videos only for signed-in viewers (private, members-only, age-restricted). SnapBox never sends your cookies or passwords.
+- Pages of sites yt-dlp doesn't know get no row: nothing changes there.
+- Save only videos you have the right to keep: your own, Creative Commons, or ones the owner allows.
+- If a site stops working, yt-dlp needs an update: `brew upgrade yt-dlp` (the copy the installer fetched updates itself).
+
+## Save the sound only
+
+With SnapBox Helper, the quality menu on a video row (YouTube and other sites, HLS and DASH streams, whole video files) ends with **Sound only**:
+
+- **♪ MP3** plays everywhere (best quality, variable bitrate).
+- **♪ M4A** (AAC) is smaller and usually keeps the site's original sound without re-encoding.
+
+Pick one, then click **Download**. The file is saved in **~/Downloads/SnapBox** with the video's name, for example `Big Buck Bunny.mp3`. It works with [✂ Part](#save-only-a-part-of-a-video) too, to keep just a song or a quote. FFmpeg does the conversion; the installer gets it if it's missing.
+
+## Save only a part of a video
+
+With SnapBox Helper, video rows (YouTube and other sites, HLS and DASH streams, whole video files) have a **✂ Part** button under the name.
+
+1. Click **✂ Part**. A bar opens under the row: **Save only [ 2:00 ] to [ 3:00 ]**.
+2. Type where the part starts and ends: `2:05` (minutes:seconds), `1:02:05` (hours:minutes:seconds) or plain seconds. Leave the start empty for the beginning, or the end empty for the end. The bar shows the video's length and checks the times as you type.
+3. Pick the quality on the row as usual, then click **Save part** (or press Enter).
+
+The button says **Cutting… · Stop** while it works (yt-dlp doesn't report a percentage for parts), then **Show**. The file is named after the video with the times, for example `Big Buck Bunny (2.00-3.00).mp4`. The cut is exact: FFmpeg re-encodes only around the cut points, so it takes a little longer than a plain download of the same length.
+
+### HLS in the browser (no helper)
+
 - **Download** joins the pieces. The button shows the progress (`37% · Stop`). Click it again to stop. **Drive** works the same way, and the pieces are sent up as they arrive.
 - File types:
   - streams made of `.ts` pieces save as **`.ts`**. VLC, Premiere Pro, DaVinci Resolve and most editors open these;
   - streams made of MP4 pieces save as **`.mp4`**;
   - when a stream keeps its sound apart, you get two files: `name.mp4` (picture) and `name (sound).m4a`. Put them together in your editor.
-- **Not saved, on purpose:**
-  - encrypted streams (DRM or AES keys: the site has locked them);
-  - live streams (they never end);
-  - YouTube.
 
-  These aren't listed.
-- DASH streams (`.mpd`) aren't joined.
+### Not saved, on purpose
+
+These aren't listed, and the helper refuses them too:
+
+- DRM-protected streams (DASH `<ContentProtection>`, HLS with keys) and encrypted HLS (AES keys: the site has locked them);
+- live streams (they never end).
+
+Streams that need you to be signed in may fail: SnapBox sends the page as Referer, but never your cookies or passwords.
+
+## SnapBox Helper
+
+`helper/snapbox_helper.py` is a small local server (Python standard library only) that runs yt-dlp for the extension.
+
+- **How it starts:** the installer registers it as a native messaging host (`com.snapbox.helper`) that only SnapBox may call. When SnapBox needs the helper and it isn't answering, the browser runs the registered launcher. The launcher starts the server in the background and exits. The server quits after 15 idle minutes. You can still start it by hand (`python3 helper/snapbox_helper.py`) to watch its output; SnapBox uses whichever copy is running.
+
+- **What it gets** from the extension: the stream or file address, the page as Referer, the browser's User-Agent, a file name and the chosen quality.
+- **What it does:** reads an HLS playlist or DASH manifest first and refuses DRM-protected, encrypted and live streams; then runs yt-dlp (its own DRM check stays on), preferring MP4-friendly formats at the chosen height, up to 2 downloads at once (`--parallel`).
+- **MP4 when compatible:** picture and sound are merged into MP4. A file that arrives in another container (MKV, TS, MOV…) is rewrapped as MP4 without re-encoding when its codecs fit (H.264, HEVC, AV1 with AAC, MP3, AC-3, E-AC-3, ALAC). Otherwise it's kept as it is (e.g. VP9/Opus WebM), and the panel says why.
+- **Names:** after the page title; never overwrites (`Name (2).mp4`). Unfinished pieces live in a hidden `.snapbox-partial` folder that is removed when a download ends or is stopped.
+- **Who can use it:** it listens on `127.0.0.1` only. Every request must carry an `X-SnapBox` header, which a web page can't add without the browser asking the helper first (a CORS preflight, which it refuses for anything but SnapBox); any `Origin` must be SnapBox's, and every POST must carry it; and the `Host` must be `127.0.0.1` or `localhost`, so a website's own name pointed at your computer gets nowhere. It answers the extension ID fixed by the `key` in `manifest.json` (`caiiedfbpghbcalapebcbffjbdkbcgjg`). If you fork SnapBox with another key, install it with `python3 helper/snapbox_helper.py --install --extension-id <your ID>` (Settings shows the exact command).
+- **Settings → SnapBox Helper:** its status, the folder it saves to, the address (if you started it with another `--port`), and a switch: **Download sends videos and streams to the helper** (on). Off, only DASH streams go to it and everything else is saved by the browser as before.
+
+All options: `python3 helper/snapbox_helper.py --help` (`--install`, `--uninstall`, `--port`, `--dir`, `--parallel`, `--extension-id`, `--yt-dlp`, `--ffmpeg`, `--idle-exit`, `--verbose`). Its log, when SnapBox starts it: Mac `~/Library/Logs/SnapBoxHelper.log`, Windows `%LOCALAPPDATA%\SnapBox\helper.log`, Linux `~/.local/share/snapbox/helper.log`.
+
+**Where the tools come from** (only when you don't have them already; each file is checked against its published SHA-256 and deleted if it doesn't match):
+
+| Tool | What for | Source |
+|---|---|---|
+| yt-dlp | Reads video pages and streams, downloads them | [github.com/yt-dlp/yt-dlp](https://github.com/yt-dlp/yt-dlp/releases) (standalone build) |
+| FFmpeg, FFprobe | Join picture and sound, make MP4s | Mac: [ffmpeg.martin-riedl.de](https://ffmpeg.martin-riedl.de) · Windows, Linux: [github.com/yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds/releases) |
+| Deno | yt-dlp needs a JavaScript runtime to read YouTube | [github.com/denoland/deno](https://github.com/denoland/deno/releases) |
+
+| Problem | Fix |
+|---|---|
+| "SnapBox Helper isn't installed" | It's optional. To add it, run the installer for your system (see [Install](#2-snapbox-helper-optional)), then reload SnapBox in `chrome://extensions`. |
+| No green dot, though it's installed | Look at the end of the helper's log (above). If you moved or reinstalled Python, run the installer again. |
+| "yt-dlp is missing", "FFmpeg missing" or "Deno missing" in Settings | Run the installer again: it fetches what's missing. |
+| The installer says it couldn't download something | Check your internet connection (and any proxy or firewall), then run it again. |
+| Mac: "can't be opened" / "Apple could not verify" | System Settings → Privacy & Security → **Open Anyway** (macOS 15+), or right-click → **Open** (macOS 14 and older). |
+| Mac: "Can't write to …/Downloads/SnapBox" | Allow Python in System Settings → Privacy & Security → Files and Folders. |
+| Windows: "Windows protected your PC" | **More info → Run anyway**. |
+| Windows: "Python was not found" | Install Python 3 (the installer offers it, or <https://www.python.org/downloads/> with **Add python.exe to PATH**), then run the installer again. |
+| Windows: the browser doesn't start it | Run the installer again (it re-registers the helper), then restart the browser. |
+| "SnapBox Helper only answers the SnapBox extension" | Your copy has another extension ID: install with `--extension-id` (see Settings). |
+| YouTube: "only for signed-in viewers" | Private, members-only and age-restricted videos can't be saved: SnapBox never sends your cookies. |
+| A site stopped working | yt-dlp needs an update. The copy the installer fetched updates itself every few days; if yours is from Homebrew, run `brew upgrade yt-dlp`; on Windows with winget, `winget upgrade yt-dlp`. |
 
 ## How files are found
 
@@ -184,7 +341,7 @@ Website, privacy policy and terms: <https://unsameh.github.io/> · [Privacy poli
   - Each sign-in is checked: the answer must carry the random `state` sent with it, and Google must confirm the token was issued to *your* client ID.
   - No client secret is used or stored.
 - **Token:** kept in `chrome.storage.session`, which is memory only, never written to disk, and not readable by the page scanner. It expires within an hour, and a fresh one is fetched quietly. **Disconnect** also revokes it at Google.
-- **Where data goes:** files go straight from the website to Google. There is no other server, no analytics and no tracking. Settings (client ID, folder name, last tab) stay in the browser's local extension storage.
+- **Where data goes:** files go straight from the website to Google, or to SnapBox Helper on your own computer. There is no other server, no analytics and no tracking. The helper's installer downloads its tools once from the sources listed under [SnapBox Helper](#snapbox-helper), and the yt-dlp it fetched checks GitHub for updates every few days. Settings (client ID, folder name, last tab) stay in the browser's local extension storage.
 - **Websites can't drive the extension:** the page scanner can only report what it found. Downloads, previews, uploads and settings answer only to the extension's own pages.
 
 ## Sharing it or putting it on GitHub
@@ -199,6 +356,13 @@ Everything in this folder is safe to publish:
 
 Before pushing, run `git status` and check that only the extension's files are listed.
 
+Things to keep when publishing, so the installers work for people who download the ZIP:
+
+- Commit the four installer files and the `helper/` folder. The `.command` files must stay executable: git records that (`git ls-files -s` shows `100755`), and GitHub's ZIP keeps it.
+- Keep `.gitattributes`: the Windows `.bat` files need Windows line endings to run.
+- Keep the `key` in `manifest.json`: the helper only answers the extension ID it fixes, so everyone's copy gets the same ID.
+- The helper's downloaded tools (yt-dlp, FFmpeg, Deno) are never in the repository: the installer fetches them on each computer.
+
 People who install a copy only click **Connect Google Drive**, once the owner steps above are done.
 
 If you fork SnapBox, put your own client ID in `config.js` and your own `key` in `manifest.json`, or leave `config.js` empty so each person uses their own Google app.
@@ -209,22 +373,29 @@ You may want to add a `LICENSE` file (e.g. MIT) so others know what they're allo
 
 | File | Role |
 |---|---|
-| `manifest.json` | Permissions: `downloads`, `webRequest`, `storage`, `declarativeNetRequestWithHostAccess`, `offscreen`, `identity` (Google sign-in), access to all sites |
-| `background.js` | Network detection, per-tab lists, badge, downloads with Referer, memory stats and cleanup |
+| `manifest.json` | Permissions: `downloads`, `webRequest`, `storage`, `declarativeNetRequestWithHostAccess`, `offscreen`, `identity` (Google sign-in), `nativeMessaging` (to start SnapBox Helper), access to all sites |
+| `background.js` | Network detection (files, HLS and DASH manifests), per-tab lists, badge, downloads with Referer (or to the helper), memory stats and cleanup |
 | `drive.js` | Google sign-in, Drive folder, upload list (loaded by `background.js`) |
 | `shared.js` | Helpers used by the background worker and the offscreen page |
 | `config.js` | The built-in Google client ID (public; empty means each person uses their own Google app) |
-| `options.html/css/js` | Settings page: Google Drive client ID, folder, connect/disconnect |
-| `content.js` | Scans the page for sounds, videos and full-quality images |
+| `options.html/css/js` | Settings page: Google Drive client ID, folder, connect/disconnect; SnapBox Helper status and address |
+| `content.js` | Scans the page for sounds, videos, stream manifests and full-quality images |
 | `popup.html/css/js` | Tabs, search, preview, selection, downloads, Drive buttons, memory bar |
-| `hls.js` | Reads HLS playlists: best quality, separate sound, encrypted or live, the list of pieces |
+| `hls.js` | Reads HLS playlists: quality levels, separate sound, encrypted or live, the list of pieces |
+| `dash.js` | Reads DASH manifests: quality levels, separate sound, DRM or live |
+| `helper.js` | Talks to SnapBox Helper: starting it, status, page lookups (YouTube…), sending downloads, progress, stop, show in Finder (loaded by `background.js`) |
+| `helper/snapbox_helper.py` | SnapBox Helper (optional): the local yt-dlp/FFmpeg server, its installer and uninstaller (Python 3.8+, standard library only; Mac, Windows, Linux) |
+| `Install SnapBox Helper (Mac).command`, `Uninstall SnapBox Helper (Mac).command` | Mac: double-click once to set up the helper (fetches yt-dlp, FFmpeg and Deno if needed, registers it with your browsers), or to remove it |
+| `Install SnapBox Helper (Windows).bat`, `Uninstall SnapBox Helper (Windows).bat` | Windows: the same (also offers to install Python with winget) |
+| `.gitattributes` | Keeps Windows line endings in the `.bat` files and Unix ones in the Mac and Python scripts |
 | `offscreen.html/js` | Hidden helper page that fetches a file and holds it until it's saved or previewed, and streams uploads to Drive |
 | `icons/` | Toolbar icons (made from `brand/`) |
 | `brand/` | SnapBox logo and icon sources (SVG) and the logo as PNG |
 
 ## Limits
 
-- **Streams:** SnapBox joins unencrypted HLS streams (see Streamed videos). It doesn't save YouTube, DASH (`.mpd`), live or encrypted streams, or byte-range pieces (`?range=…`). On pages like that, the Videos tab says so.
+- **Streams:** SnapBox saves unencrypted HLS streams (in the browser or with the helper) and DASH streams (with the helper only). It doesn't save live, encrypted or DRM-protected streams, or byte-range pieces (`?range=…`) by themselves. YouTube and other sites yt-dlp knows are saved from the page's address instead, with the helper (see [YouTube and other video sites](#youtube-and-other-video-sites-with-the-helper)).
+- DASH streams can't be sent to Google Drive (only the helper joins their pieces, on your computer).
 - **DRM-protected** media (most music and video streaming services) can't be downloaded, and the extension doesn't try.
 - **`blob:` URLs** live only inside the page, so they can't be handed to the downloader. Usually the real file also shows up from the network side.
 - Sites that want a login or use signed URLs that have since expired can still refuse downloads.

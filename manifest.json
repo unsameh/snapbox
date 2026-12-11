@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "SnapBox Media",
   "short_name": "SnapBox",
-  "version": "1.11.0",
-  "description": "Finds sounds, videos and images on the page you're viewing, then downloads them or saves them to your Google Drive.",
+  "version": "1.15.0",
+  "description": "Finds sounds, videos, images and HLS/DASH streams on the page you're viewing, then downloads them or saves them to Google Drive.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArHiUkT/ZID86SiM6zXUMOnzPg/ZgMsybdB39O5dCQu43+d42lnmutfmhmfAJwjEP7LLkfze4dcFnBvlhzjFhyqz68zVMcn27tAqsIMfrdZwH5dQXzWA0gybcpLeH5Pns236MMxHmMW1UYSs3QlSw2OwytwGO03A2vL913gdnCrcg/+hWGrpgU6ONiT9C956qizHan9nSxWfExL+jyJlAulzjsnlVayU3Iq7AWfkfD15Yf+qWbzM5wJwOmXgearaCCUQlwQxQybvAvWNV2eg+673EL9L8fzLlxpsBjatusyYzV+zV5wWV3rby172AytpH/ODvWxQ3qy0ImK3wUuCycwIDAQAB",
   "permissions": [
     "downloads",
@@ -11,7 +11,8 @@
     "storage",
     "declarativeNetRequestWithHostAccess",
     "offscreen",
-    "identity"
+    "identity",
+    "nativeMessaging"
   ],
   "host_permissions": [
     "<all_urls>"

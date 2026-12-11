@@ -1,11 +1,12 @@
 // SnapBox — background service worker.
 // Collects media URLs per tab from two sources:
-//   1. network responses (webRequest) whose type or extension is audio/video
-//   2. <audio>/<video>/<a> elements reported by content.js
+//   1. network responses (webRequest) whose type or extension is audio/video,
+//      and stream manifests (HLS .m3u8, DASH .mpd)
+//   2. <audio>/<video>/<a> elements and manifest addresses reported by content.js
 // The list lives in memory and is mirrored to chrome.storage.session so it
 // survives the service worker being suspended.
 
-importScripts('config.js', 'shared.js', 'hls.js', 'drive.js');
+importScripts('config.js', 'shared.js', 'hls.js', 'dash.js', 'helper.js', 'drive.js');
 
 const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'weba'];
 const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', 'avi'];
@@ -128,6 +129,7 @@ chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId < 0) return;
     delete streamKids[d.tabId];
+    delete streamTried[d.tabId];
     mutate(() => {
       if (state[d.tabId]) {
         delete state[d.tabId];
@@ -146,6 +148,7 @@ chrome.webRequest.onHeadersReceived.addListener(
 
     const mime = header(d.responseHeaders, 'content-type');
     if (isHls(d.url, mime)) { noteStream(d.tabId, d.url, d.documentUrl || d.initiator || ''); return; }
+    if (isDash(d.url, mime)) { noteDash(d.tabId, d.url, d.documentUrl || d.initiator || ''); return; }
     const kind = classify(d.url, mime);
     if (!kind) return;
 
@@ -165,21 +168,33 @@ chrome.webRequest.onHeadersReceived.addListener(
   ['responseHeaders']
 );
 
-// ---------- streams (HLS) ----------
-// A player that loads a video in pieces first loads its playlist (.m3u8).
-// SnapBox reads it once to see what it is: one entry per video, at its best
-// quality, with its length. The quality-level playlists of a video it already
-// listed are skipped, and encrypted or live streams aren't listed.
+// ---------- streams (HLS and DASH) ----------
+// A player that loads a video in pieces first loads its playlist (.m3u8) or
+// manifest (.mpd). SnapBox reads it once to see what it is: one entry per
+// video, with its quality levels and its length. The quality-level playlists
+// of a video it already listed are skipped, and DRM-protected, encrypted or
+// live streams aren't listed.
 
 const streamKids = {}; // tabId -> Set of playlist URLs that belong to a listed stream
 const streamChecking = new Set(); // `${tabId} ${url}`
+const streamTried = {}; // tabId -> Set of manifest URLs read already (listed or not)
+const MAX_TRIED_PER_TAB = 60; // a page can't make SnapBox read manifests forever
+
+/** Whether to read this manifest now; marks it as read for this tab. */
+function shouldCheckStream(tabId, url) {
+  const key = `${tabId} ${url}`;
+  if (hlsBlocked(url) || streamChecking.has(key) || streamKids[tabId]?.has(url)) return false;
+  const tried = (streamTried[tabId] ||= new Set());
+  if (tried.has(url) || tried.size >= MAX_TRIED_PER_TAB) return false;
+  tried.add(url);
+  return true;
+}
 
 async function noteStream(tabId, url, pageUrl) {
   url = url.split('#')[0];
   const key = `${tabId} ${url}`;
-  if (hlsBlocked(url) || streamChecking.has(key) || streamKids[tabId]?.has(url)) return;
   await ready;
-  if (state[tabId]?.[url]) return;
+  if (state[tabId]?.[url] || !shouldCheckStream(tabId, url)) return;
   streamChecking.add(key);
   try {
     const plan = await withHostReferer([new URL(url).hostname], pageUrl, () => hlsPlan(url, swFetchText));
@@ -206,6 +221,35 @@ async function noteStream(tabId, url, pageUrl) {
     });
   } catch (e) {
     console.warn('[SnapBox] stream', url, e);
+  } finally {
+    streamChecking.delete(key);
+  }
+}
+
+async function noteDash(tabId, url, pageUrl) {
+  url = url.split('#')[0];
+  const key = `${tabId} ${url}`;
+  await ready;
+  if (state[tabId]?.[url] || !shouldCheckStream(tabId, url)) return;
+  streamChecking.add(key);
+  try {
+    const plan = await withHostReferer([new URL(url).hostname], pageUrl, () => dashPlan(url, swFetchText));
+    if (!plan.ok) return;
+    let title = '';
+    try { title = (await chrome.tabs.get(tabId)).title || ''; } catch {}
+    const { ok: _o, ...dash } = plan;
+    await mutate(() => commit(tabId, addItem(tabId, {
+      url,
+      kind: dash.audioOnly ? 'audio' : 'video',
+      ext: 'dash',
+      stream: 'dash',
+      dash,
+      label: title.slice(0, 160),
+      source: 'network',
+      pageUrl,
+    }) || true));
+  } catch (e) {
+    console.warn('[SnapBox] DASH stream', url, e);
   } finally {
     streamChecking.delete(key);
   }
@@ -248,6 +292,7 @@ function findItem(url) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   delete streamKids[tabId];
+  delete streamTried[tabId];
   mutate(() => {
     if (state[tabId]) { delete state[tabId]; persist(); }
   });
@@ -322,6 +367,14 @@ function addPageItems(tabId, rawItems, frameUrl) {
     let changed = false;
     for (const raw of rawItems || []) {
       if (!raw?.url || !/^https?:/i.test(raw.url)) continue;
+      // A stream's manifest written in the page (a <video src="….m3u8">, or in
+      // its script data): read it like one the network loaded.
+      if (raw.kind === 'stream' || /\.(m3u8|mpd)$/i.test(pathOf(raw.url))) {
+        const path = pathOf(raw.url);
+        if (/\.m3u8$/i.test(path)) noteStream(tabId, raw.url, frameUrl || '');
+        else if (/\.mpd$/i.test(path)) noteDash(tabId, raw.url, frameUrl || '');
+        continue;
+      }
       const kind = raw.kind || classify(raw.url, '');
       if (!kind || SEGMENT_EXT.has(extFromUrl(raw.url)) || isRangeFragment(raw.url)) continue;
       changed = addItem(tabId, {
@@ -342,7 +395,14 @@ function addPageItems(tabId, rawItems, frameUrl) {
   });
 }
 
+function pathOf(url) {
+  try { return new URL(url).pathname; } catch { return ''; }
+}
+
 function handleExtensionMessage(msg, sender, sendResponse) {
+  const helperAnswer = handleHelperMessage(msg, sendResponse);
+  if (helperAnswer !== null) return helperAnswer;
+
   if (msg?.type === 'get-media') {
     mutate(() => {
       const items = Object.values(state[msg.tabId] || {}).sort((a, b) => a.firstSeen - b.firstSeen);
@@ -354,17 +414,18 @@ function handleExtensionMessage(msg, sender, sendResponse) {
   if (msg?.type === 'download') {
     (async () => {
       let started = 0;
+      let helper = 0;
       const errors = [];
       for (const item of msg.items || []) {
         try {
-          await downloadWithReferer(item);
+          if ((await downloadWithReferer(item)) === 'helper') helper++;
           started++;
         } catch (e) {
           console.warn('[SnapBox]', item.url, e);
           errors.push(String(e?.message || e));
         }
       }
-      sendResponse({ started, total: (msg.items || []).length, errors });
+      sendResponse({ started, helper, total: (msg.items || []).length, errors });
     })();
     return true;
   }
@@ -521,10 +582,24 @@ async function fetchWithReferer(url, pageUrl, { preview = false } = {}) {
   return fetched;
 }
 
-async function downloadWithReferer({ url, filename, pageUrl, kind }) {
+async function downloadWithReferer({ url, filename, pageUrl, kind, height, audio }) {
   url = url.split('#')[0];
   const listed = findItem(url);
-  if (listed?.stream === 'hls') return startStreamDownload(listed, filename, pageUrl);
+  // Videos and streams go to SnapBox Helper when it runs (saved as one MP4 by
+  // yt-dlp). DASH streams can only be saved that way.
+  if (listed?.stream === 'dash') {
+    await helperSend([{ url, filename, pageUrl, height, audio }]);
+    return 'helper';
+  }
+  if ((kind === 'video' || listed?.stream) && await helperWanted()) {
+    try {
+      await helperSend([{ url, filename, pageUrl, height, audio }]);
+      return 'helper';
+    } catch (e) {
+      console.warn('[SnapBox] helper refused, saving in the browser', url, e);
+    }
+  }
+  if (listed?.stream === 'hls') return startStreamDownload(listed, filename, pageUrl, height);
   if (kind === 'video') return downloadDirect({ url, filename });
   const fetched = await fetchWithReferer(url, pageUrl);
   filename = fixExtension(filename, fetched.mime);
@@ -559,12 +634,26 @@ function streamNote(url, patch) {
   }, 60_000);
 }
 
-function startStreamDownload(item, filename, pageUrl) {
+/** The stream's plan at the chosen height (the best one when none is chosen). */
+function planAtHeight(hls, height) {
+  const q = height && hls.qualities?.find((x) => x.height === Number(height));
+  if (!q || q.videoUrl === hls.videoUrl) return hls;
+  return {
+    ...hls,
+    videoUrl: q.videoUrl,
+    audioUrl: q.audioUrl,
+    width: q.width,
+    height: q.height,
+    audioFormat: q.audioUrl ? hls.audioFormat || soundFormat(hls.format) : null,
+  };
+}
+
+function startStreamDownload(item, filename, pageUrl, height) {
   const url = item.url;
   if (streamJobs.get(url)?.state === 'joining') return 'already';
   streamNote(url, { state: 'joining', got: 0, pieces: item.hls.pieces, error: '' });
   (async () => {
-    const plan = item.hls;
+    const plan = planAtHeight(item.hls, height);
     let res;
     activeFetches++;
     try {

@@ -322,6 +322,8 @@ async function startDriveUploads(items) {
   }
   const jobs = items
     .filter((it) => /^https?:/i.test(it?.url || ''))
+    // DASH pieces are only joined by SnapBox Helper, on your computer.
+    .filter((it) => findItem(it.url.split('#')[0])?.stream !== 'dash')
     .map((it) => ({
       id: crypto.randomUUID(),
       url: it.url.split('#')[0],
@@ -334,7 +336,9 @@ async function startDriveUploads(items) {
       total: null,
       startedAt: Date.now(),
     }));
-  if (!jobs.length) return { code: 'nothing', error: 'Nothing to upload.' };
+  if (!jobs.length) {
+    return { code: 'nothing', error: items.length ? "DASH streams can't be sent to Drive. Download them with SnapBox Helper." : 'Nothing to upload.' };
+  }
   await withUploads((all) => { for (const j of jobs) { all[j.id] = j; announce(j); } });
 
   // Sign-in may open Google's window, which closes the popup: carry on regardless.

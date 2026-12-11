@@ -3,11 +3,13 @@
 //
 // Many sites (Pinterest, news sites, course sites) don't play one video file:
 // the player reads a playlist (.m3u8) and loads the video in short pieces.
-// SnapBox reads that playlist, picks the best quality, and joins the pieces
-// back into one file: .mp4 for fMP4 streams, .ts for MPEG-TS streams.
+// SnapBox reads that playlist, lists its quality levels (best by default), and
+// joins the pieces back into one file: .mp4 for fMP4 streams, .ts for MPEG-TS
+// streams. With SnapBox Helper running, yt-dlp saves them as MP4 instead.
 //
 // Not saved, on purpose: encrypted streams (DRM or AES keys: the site has
-// locked them), live streams (they never end), and YouTube.
+// locked them) and live streams (they never end). YouTube and similar sites
+// are saved from the page's address by SnapBox Helper (popup.js: lookUpPage).
 
 const HLS_MIME = /^(application\/(vnd\.apple\.mpegurl|x-mpegurl)|audio\/(x-)?mpegurl)$/i;
 const HLS_BLOCKED_HOSTS = /(^|\.)()$/i;
@@ -136,13 +138,20 @@ function hostsOf(media, extra = []) {
  */
 async function hlsPlan(url, fetchText) {
   let kids = [];
-  if (hlsBlocked(url)) return { ok: false, reason: 'blocked', error: "SnapBox doesn't save YouTube videos." };
+  if (hlsBlocked(url)) return { ok: false, reason: 'blocked', error: "SnapBox doesn't save streams from this site." };
   const top = parseM3U8(await fetchText(url), url);
   let videoUrl = url;
   let audioUrl = null;
   let width = 0;
   let height = 0;
   let video = top;
+  const qualities = [];
+  /** A quality level's separate sound track, if it has one. */
+  const soundFor = (v) => {
+    if (!v.audio) return null;
+    const tracks = top.media.filter((m) => m.type === 'AUDIO' && m.group === v.audio && m.url);
+    return (tracks.find((m) => m.isDefault) || tracks[0])?.url || null;
+  };
   if (top.master) {
     kids = [...top.variants.map((v) => v.url), ...top.media.map((m) => m.url).filter(Boolean)];
     const variants = top.variants.filter((v) => !/^(mp4a|ac-3|ec-3|opus)/i.test(v.codecs) || v.width); // skip sound-only variants
@@ -151,10 +160,16 @@ async function hlsPlan(url, fetchText) {
     if (!pick) return { ok: false, reason: 'empty', error: 'The stream lists no videos.' };
     videoUrl = pick.url;
     ({ width, height } = pick);
-    if (pick.audio) {
-      const tracks = top.media.filter((m) => m.type === 'AUDIO' && m.group === pick.audio && m.url);
-      audioUrl = (tracks.find((m) => m.isDefault) || tracks[0])?.url || null;
+    audioUrl = soundFor(pick);
+    // Every quality level the stream offers, best first, one per height.
+    const seen = new Set();
+    for (const v of (variants.length ? variants : top.variants)) {
+      const key = v.height || v.bandwidth;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      qualities.push({ height: v.height, width: v.width, bandwidth: v.bandwidth, videoUrl: v.url, audioUrl: soundFor(v) });
     }
+    qualities.splice(12);
     video = parseM3U8(await fetchText(videoUrl), videoUrl);
   }
   const audio = audioUrl ? parseM3U8(await fetchText(audioUrl), audioUrl) : null;
@@ -175,6 +190,7 @@ async function hlsPlan(url, fetchText) {
     duration: Math.round(video.duration),
     width,
     height,
+    qualities,
     pieces: video.segments.length + (audio?.segments.length || 0) + (video.map ? 1 : 0) + (audio?.map ? 1 : 0),
     kids,
     format: hlsFormat(video),
