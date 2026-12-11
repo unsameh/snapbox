@@ -201,7 +201,221 @@
     document.addEventListener(ev, scheduleScan, true);
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  // ---------- page picker ----------
+  // Started from the popup's wand: hover shows what SnapBox would take, a
+  // click adds it to the list (ticked), Esc stops. Only reads the page.
+
+  let picker = null;
+
+  /** Media an element stands for: itself, its <picture>/<a>/player wrapper, a background image. */
+  function mediaOf(el) {
+    const out = [];
+    let streamed = false;
+    const push = (rawUrl, kind, label, extra = {}) => {
+      if (!rawUrl) return;
+      let url;
+      try { url = new URL(rawUrl, location.href).href; } catch { return; }
+      if (url.startsWith('blob:')) { streamed = true; return; }
+      if (!/^https?:/i.test(url) || out.some((o) => o.url === url)) return;
+      out.push({ url, kind, label: label || '', ...extra });
+    };
+    const fromMediaEl = (m) => {
+      const kind = m.tagName === 'AUDIO' ? 'audio' : 'video';
+      let poster = '';
+      if (kind === 'video' && m.poster) { try { poster = new URL(m.poster, location.href).href; } catch {} }
+      const extra = poster ? { poster } : {};
+      push(m.currentSrc || m.getAttribute('src'), kind, labelFor(m), extra);
+      for (const s of m.querySelectorAll('source[src]')) push(s.src, kind, labelFor(m), extra);
+    };
+    const fromImg = (img) => {
+      const best = bestImageSource(img);
+      const link = img.closest('a[href]');
+      if (link && kindFromUrl(link.href) === 'image') push(link.href, 'image', labelFor(img), { original: true });
+      if (best) push(best.url, 'image', labelFor(img), { width: best.width, height: best.height });
+    };
+    const fromAttrs = (node) => {
+      for (const attr of node.attributes || []) {
+        if (attr.value.length < 6 || !MEDIA_HINT.test(attr.value)) continue;
+        for (const m of attr.value.matchAll(MEDIA_URL_IN_TEXT)) {
+          let url; try { url = new URL(m[0], location.href).href; } catch { continue; }
+          const kind = kindFromUrl(url);
+          if (kind) push(url, kind, nearbyLabel(node));
+        }
+      }
+    };
+
+    // The element, then up to five wrappers around it.
+    for (let node = el, depth = 0; node && node.nodeType === 1 && depth < 6; node = node.parentElement, depth++) {
+      if (node === document.body || node === document.documentElement) break;
+      const tag = node.tagName;
+      if (tag === 'VIDEO' || tag === 'AUDIO') fromMediaEl(node);
+      else if (tag === 'IMG') fromImg(node);
+      else if (tag === 'SOURCE' && node.parentElement) {
+        if (node.parentElement.tagName === 'PICTURE') { const i = node.parentElement.querySelector('img'); if (i) fromImg(i); }
+        else fromMediaEl(node.parentElement);
+      } else if (tag === 'A' && kindFromUrl(node.href)) {
+        push(node.href, kindFromUrl(node.href), (node.textContent || node.title || '').trim().slice(0, 160),
+          kindFromUrl(node.href) === 'image' ? { original: true } : {});
+      }
+      fromAttrs(node);
+      // A small box (card, player, figure) holding one or two media elements.
+      if (!out.length && depth > 0) {
+        const inside = node.querySelectorAll('video, audio, img');
+        if (inside.length && inside.length <= 2) {
+          for (const m of inside) (m.tagName === 'IMG' ? fromImg : fromMediaEl)(m);
+        }
+      }
+      // A background picture.
+      if (!out.length) {
+        const bg = getComputedStyle(node).backgroundImage;
+        const m = bg && bg !== 'none' && bg.match(/url\(["']?(.+?)["']?\)/);
+        if (m && !m[1].startsWith('data:')) push(m[1], 'image', nearbyLabel(node));
+      }
+      if (out.length) return { items: out, box: node, streamed };
+    }
+    return { items: out, box: el, streamed };
+  }
+
+  /** What's under the pointer, looking through overlays (play buttons, shields). */
+  function mediaAt(x, y) {
+    let first = null;
+    for (const el of document.elementsFromPoint(x, y).slice(0, 8)) {
+      if (el === picker?.host) continue;
+      const found = mediaOf(el);
+      if (found.items.length) return found;
+      first ||= found;
+    }
+    return first || { items: [], box: null, streamed: false };
+  }
+
+  const KIND_WORD = { audio: 'Sound', video: 'Video', image: 'Image' };
+  function describe(found) {
+    if (found.items.length) {
+      const it = found.items[0];
+      let name = '';
+      try { name = decodeURIComponent(new URL(it.url).pathname.split('/').pop() || ''); } catch {}
+      const more = found.items.length > 1 ? ` +${found.items.length - 1}` : '';
+      return `${KIND_WORD[it.kind]} · ${name.slice(0, 60) || it.label || 'file'}${more}`;
+    }
+    if (found.streamed) return 'Streamed video: there is no file to save';
+    return 'No sound, video or image here';
+  }
+
+  function startPicker() {
+    if (picker) return;
+    const host = document.createElement('snapbox-picker');
+    host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'closed' });
+    root.innerHTML = `<style>
+      .box{position:fixed;border:2px solid #9d97ff;background:rgb(157 151 255 / .16);border-radius:4px;box-shadow:0 0 0 1px rgb(0 0 0 / .35);transition:all .06s;display:none}
+      .box.none{border-color:#8a8d98;background:rgb(138 141 152 / .12)}
+      .tip{position:fixed;font:600 12px/1.3 system-ui,sans-serif;color:#fff;background:#16171c;border:1px solid #2c2e36;border-radius:6px;padding:4px 8px;max-width:340px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:none}
+      .bar{position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;white-space:nowrap;align-items:center;gap:10px;font:500 13px/1.3 system-ui,sans-serif;color:#fff;background:#16171c;border:1px solid #2c2e36;border-radius:999px;padding:7px 8px 7px 14px;box-shadow:0 8px 24px rgb(0 0 0 / .35);pointer-events:auto}
+      .bar b{color:#9d97ff}
+      .bar button{font:inherit;font-size:12px;color:#fff;background:#2c2e36;border:0;border-radius:999px;padding:4px 10px;cursor:pointer}
+      .bar button:hover{background:#3a3d48}
+      .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);font:500 13px/1.3 system-ui,sans-serif;color:#fff;background:#16171c;border:1px solid #2c2e36;border-radius:8px;padding:8px 14px;box-shadow:0 8px 24px rgb(0 0 0 / .35);display:none}
+    </style><div class="box"></div><div class="tip"></div><div class="toast"></div>`;
+    const box = root.querySelector('.box');
+    const tip = root.querySelector('.tip');
+    const toast = root.querySelector('.toast');
+    if (window === window.top) {
+      const bar = document.createElement('div');
+      bar.className = 'bar';
+      const text = document.createElement('span');
+      text.innerHTML = '<b>SnapBox</b> Click a sound, video or image · Esc to stop';
+      const cancel = document.createElement('button');
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', () => stopPicker(true));
+      bar.append(text, cancel);
+      root.append(bar);
+    }
+    (document.body || document.documentElement).append(host);
+
+    let last = null;
+    let toastTimer = null;
+    const say = (msg, ms = 2500) => {
+      toast.textContent = msg;
+      toast.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { toast.style.display = 'none'; }, ms);
+    };
+    const show = (x, y) => {
+      const found = mediaAt(x, y);
+      last = found;
+      if (!found.box) { box.style.display = tip.style.display = 'none'; return; }
+      const r = found.box.getBoundingClientRect();
+      Object.assign(box.style, { display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+      box.classList.toggle('none', !found.items.length);
+      tip.textContent = describe(found);
+      tip.style.display = 'block';
+      const ty = r.top > 30 ? r.top - 28 : Math.min(r.bottom + 6, innerHeight - 28);
+      Object.assign(tip.style, { left: `${Math.max(4, Math.min(r.left, innerWidth - 350))}px`, top: `${ty}px` });
+    };
+    const ours = (e) => e.composedPath().includes(host);
+    const onMove = (e) => { if (!ours(e)) show(e.clientX, e.clientY); };
+    const block = (e) => {
+      if (ours(e)) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const onClick = (e) => {
+      if (ours(e)) return;
+      block(e);
+      const found = mediaAt(e.clientX, e.clientY);
+      if (!found.items.length) { say(describe(found)); return; }
+      stopPicker(false);
+      chrome.runtime.sendMessage({ type: 'picked', items: found.items }).then((res) => {
+        if (res?.opened) return;
+        // The popup couldn't be opened for you: say where to look.
+        startToastOnly(`Picked ${found.items.length === 1 ? KIND_WORD[found.items[0].kind].toLowerCase() : `${found.items.length} files`}. Click the SnapBox icon to download it.`);
+      }).catch(() => {});
+    };
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stopPicker(true);
+    };
+    const onScroll = () => { box.style.display = tip.style.display = 'none'; };
+    const listeners = [
+      ['mousemove', onMove], ['click', onClick], ['pointerdown', block], ['mousedown', block],
+      ['mouseup', block], ['pointerup', block], ['auxclick', block], ['contextmenu', block], ['keydown', onKey],
+      ['scroll', onScroll],
+    ];
+    for (const [t, fn] of listeners) window.addEventListener(t, fn, true);
+    const prevCursor = document.documentElement.style.cursor;
+    document.documentElement.style.cursor = 'crosshair';
+    picker = { host, listeners, prevCursor, get last() { return last; } };
+  }
+
+  function stopPicker(tellOthers) {
+    if (!picker) return;
+    for (const [t, fn] of picker.listeners) window.removeEventListener(t, fn, true);
+    document.documentElement.style.cursor = picker.prevCursor;
+    picker.host.remove();
+    picker = null;
+    if (tellOthers) chrome.runtime.sendMessage({ type: 'pick-cancel' }).catch(() => {});
+  }
+
+  /** A short note on the page after picking, when the popup couldn't open by itself. */
+  function startToastOnly(msg) {
+    if (window !== window.top) return;
+    const host = document.createElement('snapbox-note');
+    host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+    const root = host.attachShadow({ mode: 'closed' });
+    const div = document.createElement('div');
+    div.style.cssText = 'position:fixed;top:12px;right:16px;font:500 13px/1.35 system-ui,sans-serif;color:#fff;background:#16171c;border:1px solid #9d97ff;border-radius:8px;padding:9px 14px;box-shadow:0 8px 24px rgb(0 0 0 / .35);max-width:300px';
+    div.textContent = msg;
+    root.append(div);
+    (document.body || document.documentElement).append(host);
+    setTimeout(() => host.remove(), 6000);
+  }
+
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id) return;
+    if (msg?.type === 'pick-start') { startPicker(); sendResponse(true); return; }
+    if (msg?.type === 'pick-stop') { stopPicker(false); return; }
     // Players that stream (YouTube and most big video sites) feed the <video>
     // from a blob: address in small pieces; there's no whole file to save.
     if (msg?.type === 'stream-info') {

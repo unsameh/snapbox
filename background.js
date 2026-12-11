@@ -174,34 +174,80 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // Content scripts may only report what they found on their page. Everything
   // else (downloads, previews, clean up) is for the extension's own pages.
   if (msg?.type === 'page-media' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
+    addPageItems(sender.tab.id, msg.items, sender.url);
+    return false;
+  }
+
+  // The page picker: what was clicked goes in the list, gets ticked when the
+  // popup opens, and the popup is opened for it.
+  if (msg?.type === 'picked' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
     const tabId = sender.tab.id;
-    mutate(() => {
-      let changed = false;
-      for (const raw of msg.items || []) {
-        if (!raw?.url || !/^https?:/i.test(raw.url)) continue;
-        const kind = raw.kind || classify(raw.url, '');
-        if (!kind || SEGMENT_EXT.has(extFromUrl(raw.url)) || isRangeFragment(raw.url)) continue;
-        changed = addItem(tabId, {
-          url: raw.url,
-          kind,
-          label: raw.label || '',
-          source: 'page',
-          pageUrl: sender.url || '', // the frame it was found in: the right Referer
-          ...(kind === 'video' && /^https?:/i.test(raw.poster || '') && { poster: raw.poster }),
-          ...(kind === 'image' && {
-            width: Number(raw.width) || null,
-            height: Number(raw.height) || null,
-            original: !!raw.original,
-          }),
-        }) || changed;
-      }
-      commit(tabId, changed);
+    const items = (Array.isArray(msg.items) ? msg.items : []).slice(0, 50);
+    addPageItems(tabId, items, sender.url).then(async () => {
+      const urls = items.map((i) => i?.url).filter((u) => typeof u === 'string' && /^https?:/i.test(u));
+      picks[tabId] = { urls, at: Date.now() };
+      chrome.storage.session.set({ picks }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { type: 'pick-stop' }).catch(() => {}); // other frames
+      let opened = false;
+      try {
+        await chrome.action.openPopup({ windowId: sender.tab.windowId });
+        opened = true;
+      } catch { /* some browsers only open it from a click on the icon */ }
+      sendResponse({ opened });
     });
+    return true;
+  }
+
+  if (msg?.type === 'pick-cancel' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
+    chrome.tabs.sendMessage(sender.tab.id, { type: 'pick-stop' }).catch(() => {});
     return false;
   }
 
   if (!fromExtensionPage(sender)) return false;
 
+  // The popup asks once: what did the picker just pick on this tab?
+  if (msg?.type === 'take-picks') {
+    const p = picks[msg.tabId];
+    delete picks[msg.tabId];
+    chrome.storage.session.set({ picks }).catch(() => {});
+    sendResponse(p && Date.now() - p.at < 10 * 60_000 ? p.urls : []);
+    return false;
+  }
+
+  return handleExtensionMessage(msg, sender, sendResponse);
+});
+
+/** What the picker picked, per tab, until the popup takes it. */
+let picks = {};
+chrome.storage.session.get('picks').then((r) => { picks = { ...(r.picks || {}), ...picks }; }).catch(() => {});
+
+/** Media reported by a content script, added to the tab's list. */
+function addPageItems(tabId, rawItems, frameUrl) {
+  return mutate(() => {
+    let changed = false;
+    for (const raw of rawItems || []) {
+      if (!raw?.url || !/^https?:/i.test(raw.url)) continue;
+      const kind = raw.kind || classify(raw.url, '');
+      if (!kind || SEGMENT_EXT.has(extFromUrl(raw.url)) || isRangeFragment(raw.url)) continue;
+      changed = addItem(tabId, {
+        url: raw.url,
+        kind,
+        label: raw.label || '',
+        source: 'page',
+        pageUrl: frameUrl || '', // the frame it was found in: the right Referer
+        ...(kind === 'video' && /^https?:/i.test(raw.poster || '') && { poster: raw.poster }),
+        ...(kind === 'image' && {
+          width: Number(raw.width) || null,
+          height: Number(raw.height) || null,
+          original: !!raw.original,
+        }),
+      }) || changed;
+    }
+    commit(tabId, changed);
+  });
+}
+
+function handleExtensionMessage(msg, sender, sendResponse) {
   if (msg?.type === 'get-media') {
     mutate(() => {
       const items = Object.values(state[msg.tabId] || {}).sort((a, b) => a.firstSeen - b.firstSeen);
@@ -258,7 +304,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   return false;
-});
+}
 
 // ---------- downloads ----------
 // Many sites protect their files from hotlinking: a request that doesn't carry

@@ -254,6 +254,7 @@ function render() {
 
     row.querySelector('.name').textContent = name;
     row.querySelector('.name').title = item.url;
+    row.dataset.url = item.url;
     row.querySelector('.meta').textContent = [
       item.width && item.height ? `${item.width}×${item.height}` : item.width ? `${item.width} px wide` : '',
       item.original ? 'linked original' : '',
@@ -736,6 +737,52 @@ $('#driveAll').addEventListener('click', async (e) => {
 
 $('#settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
 
+// ---------- pick from the page ----------
+// The wand closes the popup so you can click on the page; what you click is
+// ticked here when the popup opens again (SnapBox opens it for you if it can).
+
+$('#pick').addEventListener('click', async () => {
+  if (tabId == null) return;
+  const ok = await chrome.tabs.sendMessage(tabId, { type: 'pick-start' }).catch(() => false);
+  if (!ok) {
+    flashTitle($('#pick'), /^https?:/i.test(tabUrl) ? 'Reload the page first, then try again' : "Can't pick on this page");
+    return;
+  }
+  window.close();
+});
+
+function flashTitle(_btn, text) {
+  const note = $('#pickNote');
+  note.textContent = text;
+  note.hidden = false;
+  setTimeout(() => { note.hidden = true; }, 3000);
+}
+
+/** Ticks what the picker picked, shows it and scrolls to it. */
+async function applyPicks() {
+  const urls = await chrome.runtime.sendMessage({ type: 'take-picks', tabId }).catch(() => []);
+  if (!urls?.length) return;
+  const known = new Set(items.map((i) => i.url));
+  const found = urls.filter((u) => known.has(u));
+  if (!found.length) return;
+  for (const u of found) selected.add(u);
+  // Make sure they're visible: All tab, no type chips, small files shown, no search.
+  setFilter('all', { remember: false });
+  userPickedTab = true;
+  selectedTags.clear();
+  if (hideSmall && items.some((i) => found.includes(i.url) && i.size && i.size < SMALL_BYTES)) {
+    hideSmall = false;
+    $('#hideSmall').checked = false;
+  }
+  if (query) { query = ''; $('#search').value = ''; }
+  render();
+  requestAnimationFrame(() => {
+    const rows = [...document.querySelectorAll('#list .item')].filter((r) => found.includes(r.dataset.url));
+    rows[0]?.scrollIntoView({ block: 'center' });
+    for (const r of rows) { r.classList.add('just-picked'); setTimeout(() => r.classList.remove('just-picked'), 1600); }
+  });
+}
+
 // ---------- Drive folder menu ----------
 
 function destName(t = driveDest.target) {
@@ -885,5 +932,6 @@ for (const u of (await chrome.runtime.sendMessage({ type: 'drive-uploads' }).cat
   showDest();
 }
 await refresh();
+await applyPicks();
 updateMemory();
 setInterval(updateMemory, 2000);

@@ -13,11 +13,13 @@
       <span id="count" class="count">0 found</span>
     </div>
     <div class="actions">
+      <button id="pick" class="icon ghost" title="Pick from the page: click a sound, video or image on the page to select it here" aria-label="Pick from the page"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2.5 13.5 9.5 6.5M8.5 5.5l2 2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M11.5 1.5v2M11.5 7.5v2M8.5 4.5h-2M16 4.5h-2M13.6 2.4l-1 1M13.6 6.6l-1-1" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" transform="translate(-1.2 0)"/></svg></button>
       <button id="rescan" class="ghost" title="Scan the page again">Rescan</button>
       <button id="clear" class="ghost" title="Clear this tab's list">Clear</button>
       <button id="settings" class="icon ghost" title="Settings (Google Drive)" aria-label="Settings"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M6.9 1.5h2.2l.35 1.75 1.1.46 1.49-.99 1.56 1.56-.99 1.49.46 1.1 1.75.35v2.2l-1.75.35-.46 1.1.99 1.49-1.56 1.56-1.49-.99-1.1.46-.35 1.75H6.9l-.35-1.75-1.1-.46-1.49.99-1.56-1.56.99-1.49-.46-1.1L1.18 9.1V6.9l1.75-.35.46-1.1-.99-1.49 1.56-1.56 1.49.99 1.1-.46Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
     </div>
   </header>
+  <p id="pickNote" class="pick-note" role="status" hidden></p>
 
   <section class="memory" aria-label="Memory used by the extension">
     <div class="mem-head">

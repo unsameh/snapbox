@@ -33,6 +33,17 @@ The toolbar badge counts sounds on the current tab. Lists reset when the tab goe
 
 Brave (and Chrome) only let video play after a click, so previews start on click, not on hover.
 
+## Pick from the page (the wand)
+
+Click the **wand** at the top of the popup, then click something on the page: a picture, a video, a play button, or a card with a background image.
+
+- While picking, a purple outline shows what SnapBox will take, with its name. The pointer turns into a crosshair, and clicks don't open links or start players.
+- Click, and SnapBox opens with that file **ticked** on the All tab, ready for **Download selected** or **Drive**. If your browser won't open the popup by itself, a note on the page says to click the SnapBox icon. The file is ticked when you do.
+- Clicking on text or empty space shows "No sound, video or image here", and picking carries on. **Esc** or **Cancel** stops.
+- It looks through overlays (a clear layer over a video), wrappers (a play button whose sound is set on its player), `<picture>` and `srcset` (takes the largest), linked originals, and background images.
+- Streamed videos (YouTube and similar) have no file to save. The picker says so instead of picking them.
+- It doesn't work on pages SnapBox can't read, like `brave://` pages or the Web Store. If the page was open before you installed or reloaded SnapBox, reload the page first.
+
 ## How files are found
 
 - **Network**: `background.js` watches responses with `webRequest`. Anything served as `audio/*` or `video/*`, or with a media extension (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.flac`, `.mp4`, `.webm`, …), is added to that tab's list. This catches players that load files from script.

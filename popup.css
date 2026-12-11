@@ -359,3 +359,7 @@ footer { position: relative; }
 
 .pick { flex: none; margin: 0; cursor: pointer; accent-color: var(--accent); }
 .item.selected { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.item.just-picked { animation: picked 1.6s ease-out; }
+@keyframes picked { 0%, 30% { background: color-mix(in srgb, var(--accent) 32%, transparent); } }
+.pick-note { margin: 0; padding: 6px 14px; font-size: 12px; color: #fff; background: #b45309; }
+.pick-note[hidden] { display: none; }
