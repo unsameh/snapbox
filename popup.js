@@ -38,6 +38,7 @@ const selectedTags = new Set(); // file-type chips that are on (none on = all ty
 let streamInfo = { streamed: 0, host: '' }; // from the page: players fed in pieces
 const selected = new Set(); // URLs ticked for "Download selected"
 const uploads = new Map(); // url -> latest Google Drive upload for it
+let driveDest = { mainName: 'SnapBox', target: { mode: 'main' }, folders: [] }; // where uploads go
 const driveButtons = new Map(); // url -> its row's Drive button (current render)
 
 // ---------- helpers ----------
@@ -130,6 +131,7 @@ async function driveMany(pairs) {
     url: item.url,
     filename: fileNameFor(item, index),
     pageUrl: item.pageUrl || tabUrl,
+    kind: item.kind, // for "Sort by type"
   }));
   const res = await chrome.runtime.sendMessage({ type: 'drive-upload', items });
   if (res?.code === 'not-set-up') {
@@ -156,7 +158,7 @@ function showUpload(btn, u) {
       : `Uploading to Drive${u.total ? ` ${formatSize(u.sent)} of ${formatSize(u.total)}` : ''}. Click to stop.`;
   } else if (u?.state === 'done') {
     btn.classList.add('done');
-    btn.title = `Saved to Google Drive as ${u.name}. Click to open it in Drive.`;
+    btn.title = `Saved to Google Drive${u.folder ? ` in ${u.folder}` : ''} as ${u.name}. Click to open it in Drive.`;
   } else if (u?.state === 'failed') {
     btn.classList.add('failed');
     btn.title = `Couldn't save to Drive: ${u.error || 'unknown error'}. Click to try again.`;
@@ -180,7 +182,7 @@ function updateDriveAll() {
   if (btn.dataset.flash) return;
   const active = [...uploads.values()].filter(isActive).length;
   btn.classList.toggle('stopping', active > 0);
-  btn.querySelector('span').textContent = active ? `Stop (${active})` : 'Drive';
+  btn.querySelector('span').textContent = active ? `Stop (${active})` : driveLabel();
   if (active) { btn.disabled = false; btn.title = `Stop ${active > 1 ? `all ${active} uploads` : 'the upload'} to Google Drive`; }
 }
 
@@ -729,10 +731,136 @@ $('#driveAll').addEventListener('click', async (e) => {
     label.textContent = 'Failed';
   }
   for (const item of targets) selected.delete(item.url);
-  setTimeout(() => { delete btn.dataset.flash; label.textContent = 'Drive'; render(); }, 1200);
+  setTimeout(() => { delete btn.dataset.flash; label.textContent = driveLabel(); render(); }, 1200);
 });
 
 $('#settings').addEventListener('click', () => chrome.runtime.openOptionsPage());
+
+// ---------- Drive folder menu ----------
+
+function destName(t = driveDest.target) {
+  if (t.mode === 'byType') return 'Sounds / Videos / Images';
+  if (t.mode === 'folder') return t.name || 'folder';
+  return driveDest.mainName;
+}
+
+/** The footer button: "Drive", or "Drive · Client A" when a folder is chosen. */
+function driveLabel() {
+  const t = driveDest.target;
+  return t.mode === 'main' ? 'Drive' : `Drive · ${t.mode === 'byType' ? 'By type' : t.name}`;
+}
+
+function showDest() {
+  const where = driveDest.target.mode === 'main' ? driveDest.mainName : `${driveDest.mainName}/${destName()}`;
+  $('#driveFolder').title = `Google Drive folder: ${where}. Click to change or create one.`;
+  updateDriveAll();
+}
+
+function fmMessage(text, { bad = false, connect = false } = {}) {
+  const el = $('#fmMsg');
+  el.hidden = !text;
+  el.className = `fm-msg${bad ? ' bad' : ''}`;
+  el.textContent = text || '';
+  if (connect) {
+    const b = document.createElement('button');
+    b.className = 'ghost';
+    b.textContent = 'Open settings';
+    b.addEventListener('click', () => chrome.runtime.openOptionsPage());
+    el.append(document.createElement('br'), b);
+  }
+}
+
+function renderFolderMenu() {
+  const body = $('#fmBody');
+  body.replaceChildren();
+  const t = driveDest.target;
+  const item = (label, target, { sub = false, hint = '' } = {}) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `fm-item${sub ? ' sub' : ''}`;
+    b.setAttribute('role', 'menuitemradio');
+    const on = target.mode === t.mode && (target.mode !== 'folder' || target.id === t.id);
+    b.setAttribute('aria-checked', String(on));
+    const check = document.createElement('span');
+    check.className = 'check';
+    check.textContent = on ? '✓' : '';
+    const name = document.createElement('span');
+    name.className = 'fm-name';
+    name.textContent = label;
+    b.append(check, name);
+    if (hint) { const s = document.createElement('small'); s.textContent = hint; b.append(s); }
+    if (target.mode === 'byType') b.title = 'Sounds go to Sounds, videos to Videos, images to Images (inside the main folder)';
+    b.addEventListener('click', () => chooseDest(target));
+    body.append(b);
+  };
+  item(driveDest.mainName, { mode: 'main' }, { hint: 'main folder' });
+  for (const f of driveDest.folders) item(f.name, { mode: 'folder', id: f.id, name: f.name }, { sub: true });
+  const sep = document.createElement('div');
+  sep.className = 'fm-sep';
+  body.append(sep);
+  item('Sort by type', { mode: 'byType' }, { hint: '3 folders' });
+}
+
+async function chooseDest(target) {
+  const res = await chrome.runtime.sendMessage({ type: 'drive-set-target', target });
+  if (res?.target) driveDest.target = res.target;
+  renderFolderMenu();
+  showDest();
+  closeFolderMenu();
+}
+
+function folderMenuOpen() { return !$('#folderMenu').hidden; }
+
+function closeFolderMenu() {
+  $('#folderMenu').hidden = true;
+  $('#driveFolder').setAttribute('aria-expanded', 'false');
+}
+
+async function openFolderMenu() {
+  $('#folderMenu').hidden = false;
+  $('#driveFolder').setAttribute('aria-expanded', 'true');
+  fmMessage('');
+  renderFolderMenu(); // what we knew last time, at once
+  const res = await chrome.runtime.sendMessage({ type: 'drive-folders' });
+  if (res?.code === 'not-set-up' || res?.code === 'needs-sign-in') {
+    fmMessage('Connect Google Drive in Settings to choose or create folders.', { connect: true });
+    $('#fmNew').hidden = true;
+    return;
+  }
+  $('#fmNew').hidden = false;
+  if (res?.error) { fmMessage(res.error, { bad: true }); return; }
+  driveDest = { ...driveDest, ...res };
+  renderFolderMenu();
+  showDest();
+}
+
+$('#driveFolder').addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (folderMenuOpen()) closeFolderMenu(); else openFolderMenu();
+});
+
+$('#fmNew').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('#fmName').value.trim();
+  if (!name) { $('#fmName').focus(); return; }
+  const btn = e.submitter || $('#fmNew button');
+  btn.disabled = true;
+  const res = await chrome.runtime.sendMessage({ type: 'drive-create-folder', name });
+  btn.disabled = false;
+  if (res?.error) { fmMessage(res.error, { bad: true }); return; }
+  $('#fmName').value = '';
+  driveDest = { ...driveDest, ...res };
+  renderFolderMenu();
+  showDest();
+  fmMessage(`Uploads now go to ${driveDest.mainName}/${res.target.name}.`);
+});
+
+document.addEventListener('click', (e) => {
+  if (folderMenuOpen() && !$('#folderMenu').contains(e.target)) closeFolderMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && folderMenuOpen()) { e.preventDefault(); closeFolderMenu(); }
+});
 
 // Live updates while the popup is open.
 chrome.runtime.onMessage.addListener((msg) => {
@@ -751,6 +879,11 @@ const saved = await chrome.storage.local.get(['hideSmall', 'lastTab']);
 $('#hideSmall').checked = hideSmall;
 setFilter(saved.lastTab || 'all');
 for (const u of (await chrome.runtime.sendMessage({ type: 'drive-uploads' }).catch(() => [])) || []) noteUpload(u);
+{
+  const cached = await chrome.runtime.sendMessage({ type: 'drive-folders', cachedOnly: true }).catch(() => null);
+  if (cached && !cached.error) driveDest = { ...driveDest, ...cached };
+  showDest();
+}
 await refresh();
 updateMemory();
 setInterval(updateMemory, 2000);

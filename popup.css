@@ -309,7 +309,34 @@ footer {
   border-top: 1px solid var(--border);
 }
 footer .primary { flex: 1; padding: 8px; }
-.drive-all { display: flex; align-items: center; gap: 5px; padding: 7px 10px; }
+.drive-all { display: flex; align-items: center; gap: 5px; padding: 7px 10px; max-width: 150px; }
+.drive-all span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+footer { position: relative; }
+.drive-folder { display: flex; align-items: center; gap: 3px; padding: 7px 7px; margin-right: -8px; }
+.drive-folder[aria-expanded="true"] { color: var(--text); background: var(--surface); }
+
+/* Drive folder menu (opens upward from the footer). */
+.folder-menu {
+  position: absolute; right: 14px; bottom: calc(100% + 6px); width: 260px; z-index: 5;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / .28); padding: 6px; max-height: 330px; overflow-y: auto;
+}
+.folder-menu[hidden] { display: none; }
+.fm-head { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 4px 8px 6px; }
+.fm-item { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 6px 8px; color: var(--text); }
+.fm-item:hover, .fm-item:focus-visible { background: var(--surface); outline: none; }
+.fm-item .check { width: 14px; flex: none; color: var(--accent); font-weight: 700; }
+.fm-item .fm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fm-item small { color: var(--muted); font-size: 11px; flex: none; }
+.fm-item.sub { padding-left: 24px; }
+.fm-sep { height: 1px; background: var(--border); margin: 5px 4px; }
+.fm-new { display: flex; gap: 6px; padding: 6px 4px 2px; }
+.fm-new input { flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); outline: none; }
+.fm-new input:focus { border-color: var(--accent); }
+.fm-new button { padding: 4px 10px; font-size: 12px; }
+.fm-msg { margin: 6px 8px 2px; font-size: 12px; color: var(--muted); }
+.fm-msg.bad { color: #e03131; }
+.fm-msg button { margin-top: 6px; font-size: 12px; padding: 4px 10px; }
 
 /* Save to Drive button: icon, then a percentage while uploading. */
 .icon.drive { position: relative; }

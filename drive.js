@@ -137,7 +137,7 @@ async function getToken({ interactive = false } = {}) {
 async function disconnect() {
   const { driveToken } = await chrome.storage.session.get('driveToken');
   await forgetToken();
-  await chrome.storage.local.remove(['driveConnected', 'driveFolder']);
+  await chrome.storage.local.remove(['driveConnected', 'driveFolder', 'driveTarget', 'driveSubfolders']);
   if (driveToken?.token) {
     // Tells Google to cancel the access, not just forget it here.
     await fetch('https://oauth2.googleapis.com/revoke', {
@@ -195,6 +195,83 @@ async function driveFolderId(token) {
   return id;
 }
 
+// ---------- choosing a folder ----------
+// Uploads go to the main folder, to a folder made inside it, or (by type) to
+// Sounds / Videos / Images inside it. drive.file only lets SnapBox see folders
+// it created itself, so these are the only folders it can offer.
+
+const FOLDER_MIME = 'application/vnd.google-apps.folder';
+const TYPE_FOLDERS = { audio: 'Sounds', video: 'Videos', image: 'Images' };
+
+// Folder lookups-then-creates take turns, so two quick uploads can't both
+// decide "Videos doesn't exist yet" and make two of it.
+let folderLock = Promise.resolve();
+function withFolderLock(fn) {
+  const run = folderLock.then(fn, fn);
+  folderLock = run.catch(() => {});
+  return run;
+}
+
+async function getTarget() {
+  const { driveTarget } = await chrome.storage.local.get('driveTarget');
+  return ['folder', 'byType'].includes(driveTarget?.mode) ? driveTarget : { mode: 'main' };
+}
+
+async function listSubfolders(token, parentId) {
+  const q = `${driveQuote(parentId)} in parents and mimeType = '${FOLDER_MIME}' and trashed = false`;
+  const res = await driveApi(token, `files?q=${encodeURIComponent(q)}&fields=files(id,name)&orderBy=name&pageSize=200&spaces=drive`);
+  if (!res.ok) throw new DriveError('drive-error', `Couldn't list your SnapBox folders (HTTP ${res.status}).`);
+  const folders = ((await res.json()).files || []).map(({ id, name }) => ({ id, name }));
+  await chrome.storage.local.set({ driveSubfolders: folders }); // shown at once next time
+  return folders;
+}
+
+async function createFolder(token, name, parentId) {
+  const res = await driveApi(token, 'files?fields=id,name', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parentId] }),
+  });
+  if (!res.ok) throw new DriveError('drive-error', `Couldn't create the "${name}" folder (HTTP ${res.status}).`);
+  const f = await res.json();
+  return { id: f.id, name: f.name || name };
+}
+
+function cleanFolderName(name) {
+  const clean = String(name || '').replace(/[\x00-\x1f]/g, '').trim().slice(0, 100);
+  if (!clean) throw new DriveError('bad-name', 'Give the folder a name.');
+  return clean;
+}
+
+/** Sets folderId and folderLabel on each job, from the chosen destination. */
+async function resolveFolders(token, jobs) {
+  const mainId = await driveFolderId(token);
+  const { folderName } = await driveSettings();
+  const target = await getTarget();
+  if (target.mode === 'folder') {
+    const res = await driveApi(token, `files/${encodeURIComponent(target.id)}?fields=id,name,trashed`);
+    const f = res.ok ? await res.json() : null;
+    if (f && !f.trashed) {
+      for (const j of jobs) Object.assign(j, { folderId: f.id, folderLabel: `${folderName}/${f.name}` });
+      return;
+    }
+    await chrome.storage.local.set({ driveTarget: { mode: 'main' } }); // deleted in Drive: back to the main folder
+  }
+  if (target.mode === 'byType') {
+    await withFolderLock(async () => {
+      const existing = await listSubfolders(token, mainId);
+      const ids = {};
+      for (const j of jobs) {
+        const name = TYPE_FOLDERS[j.kind] || 'Other';
+        ids[name] ||= existing.find((f) => f.name === name)?.id || (await createFolder(token, name, mainId)).id;
+        Object.assign(j, { folderId: ids[name], folderLabel: `${folderName}/${name}` });
+      }
+    });
+    return;
+  }
+  for (const j of jobs) Object.assign(j, { folderId: mainId, folderLabel: folderName });
+}
+
 // ---------- upload list ----------
 // Kept in storage.session so the popup sees progress after being reopened, and
 // so a suspended worker can pick up where it was when the next message wakes it.
@@ -250,6 +327,7 @@ async function startDriveUploads(items) {
       url: it.url.split('#')[0],
       name: String(it.filename || 'media').slice(0, 200),
       pageUrl: it.pageUrl || '',
+      kind: ['audio', 'video', 'image'].includes(it.kind) ? it.kind : '',
       state: 'waiting',
       sent: 0,
       total: null,
@@ -263,7 +341,8 @@ async function startDriveUploads(items) {
     const ids = jobs.map((j) => j.id);
     try {
       const token = await getToken({ interactive: true });
-      const folderId = await driveFolderId(token);
+      await resolveFolders(token, jobs);
+      await withUploads((all) => { for (const j of jobs) if (all[j.id]) { all[j.id].folder = j.folderLabel; announce(all[j.id]); } });
       await ensureOffscreen();
       // Some may have been stopped while the sign-in window was open.
       const live = await withUploads((all) => jobs.filter((j) => all[j.id]?.state === 'waiting'));
@@ -284,7 +363,7 @@ async function startDriveUploads(items) {
       await toOffscreen({
         type: 'drive-start',
         token,
-        jobs: send.map(({ id, url, name }) => ({ id, url, name, folderId })),
+        jobs: send.map(({ id, url, name, folderId }) => ({ id, url, name, folderId })),
       });
     } catch (e) {
       console.warn('[SnapBox] Drive', e);
@@ -411,6 +490,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const before = await driveSettings();
         await chrome.storage.local.set({ driveClientId: clientId, driveFolderName: folderName });
         const after = await driveSettings();
+        // Folders chosen in the popup live inside the old main folder.
+        if (before.folderName !== after.folderName) await chrome.storage.local.remove(['driveTarget', 'driveSubfolders']);
         if (before.clientId !== after.clientId) await disconnect(); // another Google app: start over
         return { ok: true };
       })());
@@ -421,6 +502,42 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const token = await signIn({ interactive: true });
         await driveFolderId(token);
         return { ok: true, account: await driveAccount(token).catch(() => null) };
+      })());
+
+    // From the popup's folder menu. Never opens Google's window.
+    case 'drive-folders':
+      return reply((async () => {
+        const { folderName } = await driveSettings();
+        const { driveSubfolders = [] } = await chrome.storage.local.get('driveSubfolders');
+        const base = { mainName: folderName, target: await getTarget(), folders: driveSubfolders };
+        if (msg.cachedOnly) return base;
+        const token = await getToken({ interactive: false });
+        const folders = await listSubfolders(token, await driveFolderId(token));
+        return { ...base, target: await getTarget(), folders };
+      })());
+
+    case 'drive-create-folder':
+      return reply((async () => {
+        const name = cleanFolderName(msg.name);
+        const token = await getToken({ interactive: false });
+        const mainId = await driveFolderId(token);
+        const folder = await withFolderLock(async () => {
+          const existing = await listSubfolders(token, mainId);
+          return existing.find((f) => f.name.toLowerCase() === name.toLowerCase()) || createFolder(token, name, mainId);
+        });
+        await chrome.storage.local.set({ driveTarget: { mode: 'folder', id: folder.id, name: folder.name } });
+        const { folderName } = await driveSettings();
+        return { mainName: folderName, target: await getTarget(), folders: await listSubfolders(token, mainId) };
+      })());
+
+    case 'drive-set-target':
+      return reply((async () => {
+        const t = msg.target || {};
+        const target = t.mode === 'folder' && typeof t.id === 'string' && t.id
+          ? { mode: 'folder', id: t.id, name: String(t.name || '').slice(0, 100) }
+          : t.mode === 'byType' ? { mode: 'byType' } : { mode: 'main' };
+        await chrome.storage.local.set({ driveTarget: target });
+        return { target };
       })());
 
     case 'drive-disconnect':

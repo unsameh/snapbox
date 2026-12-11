@@ -79,6 +79,12 @@ The Google Drive button on each row (or **Drive** in the footer, for the selecte
 - While it uploads, the button shows the percentage. Hover it and it turns into a red ■: click to stop. While anything uploads, the footer's **Drive** button becomes **Stop (n)** and stops them all. A stopped file is removed from Drive, not left half-done. Files still waiting their turn (or waiting for Google sign-in) stop too.
 - When the upload finishes, the button turns green. Click it to open the file in Drive.
 - When it fails, it turns red. Hover to see why, or click to try again.
+- **Choose the folder** with the folder button left of **Drive** in the footer:
+  - the main **SnapBox** folder;
+  - any folder you made with **New folder** (e.g. "Client A"). New uploads go there until you pick another, and the footer button shows its name;
+  - **Sort by type**: sounds go to **Sounds**, videos to **Videos**, images to **Images**, all inside SnapBox. These folders are made when first needed.
+
+  Folders are made inside your SnapBox folder. SnapBox can't put files in folders you made yourself in Drive, because its permission only covers files and folders it created. Move files afterwards in Drive if you like. If a chosen folder is deleted in Drive, uploads go back to the main folder.
 - Uploads carry on after the popup closes. Files go one at a time, in 4 MB pieces, so a large video never sits in memory whole.
 - It fetches the file the same way downloads do (with the page as Referer), so hotlink‑protected sounds and images work, and so do videos.
 
