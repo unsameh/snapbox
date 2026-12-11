@@ -18,6 +18,8 @@ h2 { font-size: 16px; margin: 0 0 6px; }
 .card.small ul { margin: 6px 0 0; padding-left: 18px; }
 .card.small b { color: var(--text); font-weight: 500; }
 .lead { color: var(--muted); margin: 0 0 14px; }
+.note { font-size: 13px; color: var(--muted); background: color-mix(in srgb, #f08c00 10%, transparent); border: 1px solid color-mix(in srgb, #f08c00 45%, transparent); border-radius: 8px; padding: 10px 12px; margin: 0 0 14px; }
+.note b { color: var(--text); font-weight: 600; }
 .field { display: block; margin: 14px 0; }
 .label { display: block; font-weight: 500; margin-bottom: 4px; }
 .label small, .hint { color: var(--muted); font-weight: 400; font-size: 12px; }

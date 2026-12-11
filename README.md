@@ -90,6 +90,8 @@ The Google Drive button on each row (or **Drive** in the footer, for the selecte
 
 Settings then shows **Connected as you@gmail.com**. Press the Google Drive button on any file. Each person's files go to **their own** Drive; nobody else, including whoever runs SnapBox's Google app, can see them.
 
+> **For now:** SnapBox's Google app is still waiting for Google's approval, so **Connect** only works for accounts the owner has added as test users. Everyone else: use [your own Google app](#your-own-google-app) (Settings → **Use your own Google app**). This notice goes away once the app is published.
+
 That works because SnapBox ships with its own Google app (a client ID in `config.js`) and a fixed extension ID (the `key` in `manifest.json`). If `config.js` is empty (some forks), Settings asks for your own Google app instead: see [Your own Google app](#your-own-google-app) below.
 
 ### For the owner: making Connect work for everyone
@@ -101,7 +103,7 @@ Do this once in the Google Cloud project that holds SnapBox's client:
    https://caiiedfbpghbcalapebcbffjbdkbcgjg.chromiumapp.org/
    ```
    Then click **Save**. Every copy of SnapBox has this address, because the `key` in `manifest.json` fixes the extension ID to `caiiedfbpghbcalapebcbffjbdkbcgjg`.
-2. **Put the client ID in `config.js`:** `const SNAPBOX_GOOGLE_CLIENT_ID = '….apps.googleusercontent.com';`. A client ID is public by design (Google shows it to everyone who signs in), so committing it is fine. Never commit the client secret: SnapBox doesn't use one.
+2. **Put the client ID in `config.js`.** Once the app is published (step 3), also set `SNAPBOX_GOOGLE_APP_PUBLIC = true` there, so Settings stops telling people to use their own app. The client ID line is `const SNAPBOX_GOOGLE_CLIENT_ID = '….apps.googleusercontent.com';`. A client ID is public by design (Google shows it to everyone who signs in), so committing it is fine. Never commit the client secret: SnapBox doesn't use one.
 3. **Publish the Google app.** Open <https://console.cloud.google.com/auth/audience> and click **Publish app**, then **Confirm**.
    - Until then, only accounts listed under **Test users** can sign in (up to 100).
    - With only the `drive.file` scope, Google doesn't require its security review.

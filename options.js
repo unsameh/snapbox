@@ -36,6 +36,8 @@ async function load() {
   if (document.activeElement !== $('clientId')) $('clientId').value = s.ownClientId;
   $('leadBuiltIn').hidden = !s.builtIn;
   $('leadOwn').hidden = s.builtIn;
+  // Not approved yet: point everyone except the owner's testers to their own app.
+  $('notPublic').hidden = !(s.builtIn && !s.builtInPublic && !s.connected && !s.ownClientId);
   if (!s.builtIn) {
     $('advancedTitle').textContent = 'Your Google app';
     $('advancedHint').textContent = 'Create it with the README steps, then fill in these two.';

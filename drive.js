@@ -391,6 +391,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return {
           ready: CLIENT_ID_RE.test(clientId),
           builtIn: !!builtInClientId(),
+          builtInPublic: typeof SNAPBOX_GOOGLE_APP_PUBLIC === 'boolean' ? SNAPBOX_GOOGLE_APP_PUBLIC : true,
           ownClientId,
           folderName,
           redirectUri: chrome.identity.getRedirectURL(),
