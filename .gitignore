@@ -1,0 +1,17 @@
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+
+# Never commit Google credentials. The extension only needs the client ID,
+# which you paste into its settings page (it's stored in the browser, not here).
+client_secret*.json
+credentials*.json
+*.secret
+.env
+.env.*
+
+# Packed extensions and their private signing keys
+*.crx
+*.pem
+*.zip

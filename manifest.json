@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "SnapBox Media",
+  "short_name": "SnapBox",
+  "version": "1.8.0",
+  "description": "Finds sounds, videos and images on the page you're viewing, then downloads them or saves them to your Google Drive.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArHiUkT/ZID86SiM6zXUMOnzPg/ZgMsybdB39O5dCQu43+d42lnmutfmhmfAJwjEP7LLkfze4dcFnBvlhzjFhyqz68zVMcn27tAqsIMfrdZwH5dQXzWA0gybcpLeH5Pns236MMxHmMW1UYSs3QlSw2OwytwGO03A2vL913gdnCrcg/+hWGrpgU6ONiT9C956qizHan9nSxWfExL+jyJlAulzjsnlVayU3Iq7AWfkfD15Yf+qWbzM5wJwOmXgearaCCUQlwQxQybvAvWNV2eg+673EL9L8fzLlxpsBjatusyYzV+zV5wWV3rby172AytpH/ODvWxQ3qy0ImK3wUuCycwIDAQAB",
+  "permissions": [
+    "downloads",
+    "webRequest",
+    "storage",
+    "declarativeNetRequestWithHostAccess",
+    "offscreen",
+    "identity"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "SnapBox",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

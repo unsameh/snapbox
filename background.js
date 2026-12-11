@@ -1,0 +1,466 @@
+// SnapBox — background service worker.
+// Collects media URLs per tab from two sources:
+//   1. network responses (webRequest) whose type or extension is audio/video
+//   2. <audio>/<video>/<a> elements reported by content.js
+// The list lives in memory and is mirrored to chrome.storage.session so it
+// survives the service worker being suspended.
+
+importScripts('config.js', 'shared.js', 'drive.js');
+
+const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'weba'];
+const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', 'avi'];
+const AUDIO_SET = new Set(AUDIO_EXT);
+const VIDEO_SET = new Set(VIDEO_EXT);
+
+// Pieces of adaptive streams (HLS/DASH): useless on their own, so ignored.
+const SEGMENT_EXT = new Set(['ts', 'm4s', 'm3u8', 'mpd', 'm4f', 'cmfv', 'cmfa', 'aac_seg']);
+const SEGMENT_MIME = new Set(['video/mp2t', 'video/iso.segment', 'audio/iso.segment']);
+
+const MAX_PER_TAB = 300;
+
+/** @type {Record<string, Record<string, object>>} tabId -> url -> item */
+let state = {};
+
+const ready = chrome.storage.session
+  .get('media')
+  .then((r) => { state = r.media || {}; })
+  .catch(() => { state = {}; });
+
+// Serialize all mutations so concurrent events can't clobber each other.
+let queue = ready;
+function mutate(fn) {
+  queue = queue.then(fn).catch((e) => console.error('[SnapBox]', e));
+  return queue;
+}
+
+let saveTimer = null;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    chrome.storage.session.set({ media: state }).catch(() => {});
+  }, 250);
+}
+
+// ---------- helpers ----------
+
+function extFromUrl(url) {
+  try {
+    const last = new URL(url).pathname.split('/').pop() || '';
+    const m = last.match(/\.([a-z0-9_]{2,7})$/i);
+    return m ? m[1].toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
+function header(headers, name) {
+  const h = headers?.find((x) => x.name.toLowerCase() === name);
+  return h ? h.value : '';
+}
+
+function sizeFromHeaders(headers) {
+  // Range responses: "Content-Range: bytes 0-1023/4567890" -> total size
+  const range = header(headers, 'content-range');
+  const total = range.match(/\/(\d+)\s*$/);
+  if (total) return Number(total[1]);
+  const len = Number(header(headers, 'content-length'));
+  return Number.isFinite(len) && len > 0 ? len : null;
+}
+
+/** A byte-range piece of a stream (e.g. "?range=0-65535"): only a slice of the file. */
+function isRangeFragment(url) {
+  return /[?&]range=\d+-\d*/.test(url);
+}
+
+/** Returns 'audio' | 'video' | null */
+function classify(url, mime) {
+  const ext = extFromUrl(url);
+  mime = (mime || '').split(';')[0].trim().toLowerCase();
+
+  if (SEGMENT_EXT.has(ext) || SEGMENT_MIME.has(mime) || isRangeFragment(url)) return null;
+  if (mime.startsWith('audio/') || mime === 'application/ogg') return 'audio';
+  if (mime.startsWith('video/')) return 'video';
+  if (AUDIO_SET.has(ext)) return 'audio';
+  if (VIDEO_SET.has(ext)) return 'video';
+  return null;
+}
+
+function updateBadge(tabId) {
+  // Sounds only: videos and images have their own tabs in the popup.
+  const n = Object.values(state[tabId] || {})
+    .filter((i) => i.kind === 'audio').length;
+  chrome.action.setBadgeBackgroundColor({ tabId, color: '#4f46e5' }).catch(() => {});
+  chrome.action.setBadgeText({ tabId, text: n ? String(n > 99 ? '99+' : n) : '' }).catch(() => {});
+}
+
+function notifyPopup(tabId) {
+  chrome.runtime.sendMessage({ type: 'media-updated', tabId }).catch(() => {});
+}
+
+function addItem(tabId, item) {
+  const tab = (state[tabId] ||= {});
+  const existing = tab[item.url];
+  if (existing) {
+    // Fill in anything we learned since (size from network, label from page…)
+    let changed = false;
+    for (const k of ['size', 'mime', 'label', 'kind', 'pageUrl', 'width', 'height', 'original', 'poster']) {
+      if (!existing[k] && item[k]) { existing[k] = item[k]; changed = true; }
+    }
+    return changed;
+  }
+  if (Object.keys(tab).length >= MAX_PER_TAB) return false;
+  tab[item.url] = { ...item, ext: extFromUrl(item.url), firstSeen: Date.now() };
+  return true;
+}
+
+function commit(tabId, changed) {
+  if (!changed) return;
+  persist();
+  updateBadge(tabId);
+  notifyPopup(tabId);
+}
+
+// ---------- network detection ----------
+
+// A new top-level navigation starts a fresh list for that tab.
+chrome.webRequest.onBeforeRequest.addListener(
+  (d) => {
+    if (d.tabId < 0) return;
+    mutate(() => {
+      if (state[d.tabId]) {
+        delete state[d.tabId];
+        commit(d.tabId, true);
+      }
+    });
+  },
+  { urls: ['<all_urls>'], types: ['main_frame'] }
+);
+
+chrome.webRequest.onHeadersReceived.addListener(
+  (d) => {
+    if (d.tabId < 0) return;
+    if (d.statusCode !== 200 && d.statusCode !== 206) return;
+    if (!/^https?:/i.test(d.url)) return;
+
+    const mime = header(d.responseHeaders, 'content-type');
+    const kind = classify(d.url, mime);
+    if (!kind) return;
+
+    const item = {
+      url: d.url,
+      kind,
+      mime: mime.split(';')[0].trim(),
+      size: sizeFromHeaders(d.responseHeaders),
+      source: 'network',
+    };
+    mutate(() => commit(d.tabId, addItem(d.tabId, item)));
+  },
+  {
+    urls: ['<all_urls>'],
+    types: ['media', 'xmlhttprequest', 'object', 'other', 'main_frame', 'sub_frame'],
+  },
+  ['responseHeaders']
+);
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  mutate(() => {
+    if (state[tabId]) { delete state[tabId]; persist(); }
+  });
+});
+
+// ---------- messages ----------
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  // Content scripts may only report what they found on their page. Everything
+  // else (downloads, previews, clean up) is for the extension's own pages.
+  if (msg?.type === 'page-media' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
+    const tabId = sender.tab.id;
+    mutate(() => {
+      let changed = false;
+      for (const raw of msg.items || []) {
+        if (!raw?.url || !/^https?:/i.test(raw.url)) continue;
+        const kind = raw.kind || classify(raw.url, '');
+        if (!kind || SEGMENT_EXT.has(extFromUrl(raw.url)) || isRangeFragment(raw.url)) continue;
+        changed = addItem(tabId, {
+          url: raw.url,
+          kind,
+          label: raw.label || '',
+          source: 'page',
+          pageUrl: sender.url || '', // the frame it was found in: the right Referer
+          ...(kind === 'video' && /^https?:/i.test(raw.poster || '') && { poster: raw.poster }),
+          ...(kind === 'image' && {
+            width: Number(raw.width) || null,
+            height: Number(raw.height) || null,
+            original: !!raw.original,
+          }),
+        }) || changed;
+      }
+      commit(tabId, changed);
+    });
+    return false;
+  }
+
+  if (!fromExtensionPage(sender)) return false;
+
+  if (msg?.type === 'get-media') {
+    mutate(() => {
+      const items = Object.values(state[msg.tabId] || {}).sort((a, b) => a.firstSeen - b.firstSeen);
+      sendResponse(items);
+    });
+    return true; // async response
+  }
+
+  if (msg?.type === 'download') {
+    (async () => {
+      let started = 0;
+      const errors = [];
+      for (const item of msg.items || []) {
+        try {
+          await downloadWithReferer(item);
+          started++;
+        } catch (e) {
+          console.warn('[SnapBox]', item.url, e);
+          errors.push(String(e?.message || e));
+        }
+      }
+      sendResponse({ started, total: (msg.items || []).length, errors });
+    })();
+    return true;
+  }
+
+  // The popup plays a sound directly first; this is its fallback for sites
+  // that refuse requests without the page as Referer.
+  if (msg?.type === 'preview') {
+    fetchWithReferer(msg.url.split('#')[0], msg.pageUrl, { preview: true }).then(
+      (f) => sendResponse({ ok: true, blobUrl: f.blobUrl }),
+      (e) => sendResponse({ ok: false, error: String(e?.message || e) })
+    );
+    return true;
+  }
+
+  if (msg?.type === 'memory-stats') {
+    memoryStats().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+
+  if (msg?.type === 'cleanup') {
+    cleanup().then(sendResponse, (e) => sendResponse({ error: String(e?.message || e) }));
+    return true;
+  }
+
+  if (msg?.type === 'clear-media') {
+    mutate(() => {
+      delete state[msg.tabId];
+      commit(msg.tabId, true);
+      sendResponse(true);
+    });
+    return true;
+  }
+
+  return false;
+});
+
+// ---------- downloads ----------
+// Many sites protect their files from hotlinking: a request that doesn't carry
+// the page as its Referer gets a 404 HTML page instead of the audio. Left to
+// itself, Chrome saves that page as "….html" ("File wasn't available on site").
+//
+// chrome.downloads can't set Referer, and extension network rules don't apply
+// to its requests. So the extension fetches the file itself, with a short-lived
+// session rule that sets Referer on that exact URL, checks it really got media,
+// and hands the result to chrome.downloads as a blob: URL. The blob lives in an
+// offscreen document, because a service worker can't create blob: URLs.
+
+const OFFSCREEN_URL = 'offscreen.html';
+let ruleChain = Promise.resolve();
+let offscreenReady = null;
+const blobForDownload = new Map(); // downloadId -> blob: URL to revoke
+
+/** What a browser would send: full page URL same-origin, just the origin cross-origin. */
+function refererFor(mediaUrl, pageUrl) {
+  try {
+    const m = new URL(mediaUrl);
+    const p = new URL(pageUrl);
+    if (!/^https?:$/.test(p.protocol)) return null;
+    if (p.protocol === 'https:' && m.protocol === 'http:') return null;
+    p.hash = '';
+    return m.origin === p.origin ? p.href : `${p.origin}/`;
+  } catch {
+    return null;
+  }
+}
+
+function withRules(fn) {
+  ruleChain = ruleChain.then(fn, fn);
+  return ruleChain;
+}
+
+function addRefererRule(url, referer) {
+  return withRules(async () => {
+    const rules = await chrome.declarativeNetRequest.getSessionRules();
+    const id = rules.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+    await chrome.declarativeNetRequest.updateSessionRules({
+      addRules: [{
+        id,
+        priority: 1,
+        action: {
+          type: 'modifyHeaders',
+          requestHeaders: [{ header: 'Referer', operation: 'set', value: referer }],
+        },
+        condition: {
+          urlFilter: `|${url}|`,
+          tabIds: [chrome.tabs.TAB_ID_NONE], // only the extension's own fetch, not the page's
+        },
+      }],
+    });
+    return id;
+  });
+}
+
+function removeRule(id) {
+  return withRules(() => chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id] }).catch(() => {}));
+}
+
+async function ensureOffscreen() {
+  const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  if (existing.length) return;
+  offscreenReady ||= chrome.offscreen.createDocument({
+    url: OFFSCREEN_URL,
+    reasons: ['BLOBS'],
+    justification: 'Holds a fetched media file as a blob until Chrome has saved it.',
+  }).finally(() => { offscreenReady = null; });
+  await offscreenReady;
+}
+
+function toOffscreen(msg) {
+  return chrome.runtime.sendMessage({ ...msg, target: 'offscreen' });
+}
+
+// Videos can be huge, so they aren't held in memory: Chrome streams them to
+// disk itself. That means no Referer, so hotlink-protected videos can fail.
+async function downloadDirect({ url, filename }) {
+  try {
+    return await chrome.downloads.download({ url, filename, conflictAction: 'uniquify' });
+  } catch {
+    return chrome.downloads.download({ url, conflictAction: 'uniquify' });
+  }
+}
+
+/** Fetch into a blob: URL (held by the offscreen document) with the page as Referer. */
+async function fetchWithReferer(url, pageUrl, { preview = false } = {}) {
+  const referer = pageUrl ? refererFor(url, pageUrl) : null;
+  await ensureOffscreen();
+  const ruleId = referer ? await addRefererRule(url, referer) : null;
+  let fetched;
+  activeFetches++;
+  try {
+    fetched = await toOffscreen({ type: 'fetch-blob', url, preview });
+  } finally {
+    activeFetches--;
+    if (ruleId) removeRule(ruleId);
+  }
+  if (!fetched?.ok) throw new Error(fetched?.error || 'Could not fetch the file');
+  return fetched;
+}
+
+async function downloadWithReferer({ url, filename, pageUrl, kind }) {
+  url = url.split('#')[0];
+  if (kind === 'video') return downloadDirect({ url, filename });
+  const fetched = await fetchWithReferer(url, pageUrl);
+  filename = fixExtension(filename, fetched.mime);
+
+  let downloadId;
+  try {
+    downloadId = await chrome.downloads.download({ url: fetched.blobUrl, filename, conflictAction: 'uniquify' });
+  } catch {
+    // A filename Chrome rejects shouldn't block the download.
+    const ext = (filename.match(/\.([a-z0-9]{2,5})$/i) || [])[1] || 'bin';
+    try {
+      downloadId = await chrome.downloads.download({ url: fetched.blobUrl, filename: `media.${ext}`, conflictAction: 'uniquify' });
+    } catch (e) {
+      toOffscreen({ type: 'revoke', blobUrl: fetched.blobUrl });
+      throw e;
+    }
+  }
+  blobForDownload.set(downloadId, fetched.blobUrl);
+  return downloadId;
+}
+
+chrome.downloads.onChanged.addListener((delta) => {
+  const state = delta.state?.current;
+  if ((state === 'complete' || state === 'interrupted') && blobForDownload.has(delta.id)) {
+    toOffscreen({ type: 'revoke', blobUrl: blobForDownload.get(delta.id) }).catch(() => {});
+    blobForDownload.delete(delta.id);
+  }
+});
+
+// Rules from an earlier run (browser crash, extension reload) are stale.
+withRules(async () => {
+  const rules = await chrome.declarativeNetRequest.getSessionRules();
+  if (rules.length) await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: rules.map((r) => r.id) });
+}).catch(() => {});
+
+// ---------- memory ----------
+// Chrome doesn't tell an extension its own process memory (chrome.processes is
+// dev-channel only), so the popup's bar adds up what the extension holds:
+// files waiting to be saved, the per-tab lists, and the scripts' JS memory.
+
+let activeFetches = 0;
+
+async function offscreenOpen() {
+  return (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length > 0;
+}
+
+async function memoryStats() {
+  await ready;
+  const open = await offscreenOpen();
+  const off = open ? await toOffscreen({ type: 'stats' }).catch(() => null) : null;
+  const items = Object.values(state).reduce((n, tab) => n + Object.keys(tab).length, 0);
+  return {
+    heldBytes: off?.heldBytes || 0,
+    heldCount: off?.heldCount || 0,
+    listsBytes: await chrome.storage.session.getBytesInUse(null),
+    listsTabs: Object.keys(state).length,
+    listsItems: items,
+    // performance.memory exists in pages; service workers may not have it.
+    scriptsBytes: (self.performance?.memory?.usedJSHeapSize || 0) + (off?.heapBytes || 0),
+    offscreenOpen: open,
+  };
+}
+
+async function cleanup() {
+  await ready;
+  // 1. Lists kept for tabs that are already closed.
+  const openTabs = new Set((await chrome.tabs.query({})).map((t) => t.id));
+  let tabsPruned = 0;
+  let itemsPruned = 0;
+  await mutate(() => {
+    for (const id of Object.keys(state)) {
+      if (openTabs.has(Number(id))) continue;
+      itemsPruned += Object.keys(state[id]).length;
+      delete state[id];
+      tabsPruned++;
+    }
+    return chrome.storage.session.set({ media: state });
+  });
+
+  // 2. Held files, except ones a download is still reading.
+  const running = await chrome.downloads.search({ state: 'in_progress' });
+  const keep = running.map((d) => d.url).filter((u) => u.startsWith('blob:'));
+  let freedBytes = 0;
+  let freedCount = 0;
+  let closed = false;
+  if (await offscreenOpen()) {
+    const res = await toOffscreen({ type: 'release', keep }).catch(() => null);
+    freedBytes = res?.freedBytes || 0;
+    freedCount = res?.freedCount || 0;
+    // 3. Close the hidden page itself when nothing still needs it.
+    if (!keep.length && activeFetches === 0 && !(await driveBusy())) {
+      await chrome.offscreen.closeDocument().catch(() => {});
+      closed = true;
+    }
+  }
+  for (const [id, url] of blobForDownload) if (!keep.includes(url)) blobForDownload.delete(id);
+
+  return { tabsPruned, itemsPruned, freedBytes, freedCount, offscreenClosed: closed, keptDownloads: keep.length };
+}

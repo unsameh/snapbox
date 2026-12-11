@@ -1,0 +1,14 @@
+<!-- SnapBox mark: an open box with a file dropping in. Draw it on #16171c. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <!-- box body -->
+    <path d="M22 60 64 77 106 60v36L64 114 22 96Z" fill="#fff" stroke="#fff" stroke-width="7"/>
+    <path d="M64 80v31" stroke="#16171c" stroke-width="3.5"/>
+    <!-- open top -->
+    <path d="M22 60 64 43l42 17-42 17Z" fill="#16171c" stroke="#fff" stroke-width="7"/>
+    <!-- arrow dropping in -->
+    <path d="M56 8h16v33h13L64 66 43 41h13Z" fill="#9d97ff" stroke="#16171c" stroke-width="6" paint-order="stroke"/>
+    <!-- snap -->
+    <path d="M28 18l8 8M100 18l-8 8M20 37h10M108 37H98" stroke="#fff" stroke-width="6"/>
+  </g>
+</svg>

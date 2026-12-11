@@ -1,0 +1,9 @@
+<!-- SnapBox icon for 16/32 px: same idea, bolder, no sparks. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <rect width="32" height="32" rx="7" fill="#1d1e24"/>
+  <g stroke-linejoin="round" stroke-linecap="round">
+    <path d="M5 15.5 16 20l11-4.5v8.5L16 28.5 5 24Z" fill="#fff" stroke="#fff" stroke-width="2"/>
+    <path d="M5 15.5 16 11l11 4.5L16 20Z" fill="#1d1e24" stroke="#fff" stroke-width="2"/>
+    <path d="M13.6 3h4.8v7.6h3.4L16 17.2l-5.8-6.6h3.4Z" fill="#9d97ff" stroke="#1d1e24" stroke-width="1.6" paint-order="stroke"/>
+  </g>
+</svg>

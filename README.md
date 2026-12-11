@@ -1,0 +1,199 @@
+<p align="center"><img src="brand/snapbox-logo.png" width="260" alt="SnapBox Media"></p>
+
+# SnapBox Media
+
+A Chrome/Brave extension (Manifest V3) that finds sounds, videos and images on the page you're viewing, lets you preview sounds, and downloads them or saves them to your Google Drive.
+
+## Install (unpacked)
+
+0. Download this repository (**Code → Download ZIP** on GitHub) and unzip it
+1. Open `chrome://extensions` (or `brave://extensions`)
+2. Turn on **Developer mode** (top right)
+3. Click **Load unpacked** and pick the unzipped folder (the one with `manifest.json`)
+4. Pin the extension from the puzzle-piece menu
+
+Tabs that were already open before installing need a reload so the page scanner runs in them. After updating the files, press the reload icon on the extension's card.
+
+## The popup
+
+- **Memory bar** (at the top) shows roughly what the extension is using, and **Clean up** frees it (see below).
+- **Tabs: All · Sounds · Videos · Images.** All shows everything together; the others one kind each. The popup opens on All the first time, then remembers the last tab you used. If that tab has nothing on the current page, it opens the tab that does (All when several do) without changing your saved choice; if files turn up later while it's open, it moves to them too, until you pick a tab yourself.
+- **Type tags** (PNG · SVG · JPG · MP4 …) appear under the tabs when a tab has more than one file type. Turn on one or more to show only those types; **Show all** turns them off. Download all / Select all follow the tags.
+- **Search** filters the current tab by file name, alt text/label, site or extension. Several words must all match.
+- **Thumbnails**: images show a thumbnail; videos show the page's poster image, or their first frame. The type badge sits on the thumbnail's corner.
+- **Click a thumbnail** to preview it in a panel above the list: videos play there with sound and controls, images show large. Click again (or ✕) to close. The panel stays put while the list updates, so playback doesn't restart.
+- **▶ Preview** plays a sound right in the popup; press it again (■) to stop.
+- **Copy** (⧉) copies the file's address; **Open** (↗) opens the file in a new tab next to the page, where the browser shows its own player/viewer.
+- **Checkboxes** pick files; the footer button becomes **Download selected (n)**. With nothing ticked it's **Download all**. **Select all** ticks everything currently shown.
+- **Hide <100 KB** hides tiny clips like UI sounds (files of unknown size stay visible).
+- **Save to Drive** (Google Drive logo, on each row and in the footer) uploads to your Google Drive. See [Save to Google Drive](#save-to-google-drive).
+- **Rescan** scans the page again; **Clear** empties this tab's list. The gear opens **Settings**.
+
+The toolbar badge counts sounds on the current tab. Lists reset when the tab goes to a new page.
+
+Brave (and Chrome) only let video play after a click, so previews start on click, not on hover.
+
+## How files are found
+
+- **Network**: `background.js` watches responses with `webRequest`. Anything served as `audio/*` or `video/*`, or with a media extension (`.mp3`, `.m4a`, `.wav`, `.ogg`, `.flac`, `.mp4`, `.webm`, …), is added to that tab's list. This catches players that load files from script.
+- **Page**: `content.js` scans `<audio>`, `<video>`, `<source>`, images and links to media files, and rescans when the page changes, something plays, or an image loads.
+- **Hidden addresses**: many players only load a file when you press play, keeping its address in a custom attribute (ZapSplat: `data-mp3="…/sound.mp3"`, or JSON like `data-audio='{"src":…}'`) or in data inside an inline `<script>` (including JSON-escaped `https:\/\/…`). The scanner reads those too, for **audio and video only** (script data is full of image addresses), so such files show up before anything is played. Its name for search comes from the nearest heading.
+
+Some files still only appear after you press play: when a player asks the server for the address at that moment (it isn't anywhere in the page until then), or builds it in code.
+
+### Images at full quality
+
+For each `<img>` the scanner reports the **largest** version the page offers, not the thumbnail on screen:
+
+- the biggest candidate in `srcset` (and in `<picture>` `<source>`s),
+- the real address of lazy-loaded images (`data-src`, `data-original`, `data-lazy-src`),
+- the link around a thumbnail when it points to an image file (marked **linked original**),
+- the page's share image (`og:image` / `twitter:image`).
+
+Images under 64×64 (icons, tracking pixels) are skipped. Images that haven't loaded yet appear once you scroll to them and press **Rescan**. When saving, the extension uses the type the server actually sent, so a ".jpg" that is really WebP is saved as `.webp`.
+
+## How files are downloaded
+
+- **Sounds and images**: many sites refuse files requested without the page as `Referer` (hotlink protection, e.g. ZapSplat answers 404 with an HTML page). `chrome.downloads` can't send a Referer and network rules don't apply to its requests, so the extension fetches the file itself with a short-lived `declarativeNetRequest` rule that sets the Referer, checks it really got the file, then saves it. If the site still refuses, the button says **Failed** (hover for the reason) instead of saving a junk `.html` file.
+- **Videos** go straight to disk through `chrome.downloads`, because they can be huge and the method above holds the whole file in memory. That means no Referer, so videos on hotlink‑protected sites may fail.
+- **Preview** tries the file directly first (streams, starts fast); if the site refuses, it plays a copy fetched with the Referer.
+
+## Memory bar and Clean up
+
+Chrome doesn't give extensions their exact process memory (`chrome.processes` is dev‑channel only), so the bar adds up what the extension holds:
+
+| Part | What it is |
+|---|---|
+| **Held files** | Sounds/images fetched and waiting to be saved, plus the current preview (exact bytes) |
+| **Lists** | Found files kept for every tab (`chrome.storage.session` usage) |
+| **Scripts** | JavaScript memory of the popup, background and helper page, as Chrome reports it (rounded) |
+
+The full bar is 64 MB (or the total, if larger); held files turn amber past half and red past 80%. Hover the bar for details.
+
+**Clean up** stops the preview, frees held files (except any still being written by a download in progress), closes the hidden helper page, and forgets lists for tabs that are already closed. The current tab's list stays.
+
+## Save to Google Drive
+
+The Google Drive button on each row (or **Drive** in the footer, for the selected files or all of them) uploads files into a folder in your Google Drive, **SnapBox** by default.
+
+- While it uploads, the button shows the percentage. Hover it and it turns into a red ■: click to stop. While anything uploads, the footer's **Drive** button becomes **Stop (n)** and stops them all. A stopped file is removed from Drive, not left half-done. Files still waiting their turn (or waiting for Google sign-in) stop too.
+- When the upload finishes, the button turns green. Click it to open the file in Drive.
+- When it fails, it turns red. Hover to see why, or click to try again.
+- Uploads carry on after the popup closes. Files go one at a time, in 4 MB pieces, so a large video never sits in memory whole.
+- It fetches the file the same way downloads do (with the page as Referer), so hotlink‑protected sounds and images work, and so do videos.
+
+### Connecting (everyone)
+
+1. Click the **gear** in the popup (or right-click the SnapBox icon → **Options**).
+2. Click **Connect Google Drive**.
+3. Pick your Google account and allow **"See, edit, create and delete only the specific Google Drive files you use with this app"**.
+
+Settings then shows **Connected as you@gmail.com**. Press the Google Drive button on any file. Each person's files go to **their own** Drive; nobody else, including whoever runs SnapBox's Google app, can see them.
+
+That works because SnapBox ships with its own Google app (a client ID in `config.js`) and a fixed extension ID (the `key` in `manifest.json`). If `config.js` is empty (some forks), Settings asks for your own Google app instead: see [Your own Google app](#your-own-google-app) below.
+
+### For the owner: making Connect work for everyone
+
+Do this once in the Google Cloud project that holds SnapBox's client:
+
+1. **Register the fixed redirect URI.** Open <https://console.cloud.google.com/auth/clients>, click your client, and under **Authorized redirect URIs** click **Add URI**. Paste:
+   ```
+   https://caiiedfbpghbcalapebcbffjbdkbcgjg.chromiumapp.org/
+   ```
+   Then click **Save**. Every copy of SnapBox has this address, because the `key` in `manifest.json` fixes the extension ID to `caiiedfbpghbcalapebcbffjbdkbcgjg`.
+2. **Put the client ID in `config.js`:** `const SNAPBOX_GOOGLE_CLIENT_ID = '….apps.googleusercontent.com';`. A client ID is public by design (Google shows it to everyone who signs in), so committing it is fine. Never commit the client secret: SnapBox doesn't use one.
+3. **Publish the Google app.** Open <https://console.cloud.google.com/auth/audience> and click **Publish app**, then **Confirm**.
+   - Until then, only accounts listed under **Test users** can sign in (up to 100).
+   - With only the `drive.file` scope, Google doesn't require its security review.
+   - Google may ask you to verify the app name and logo on the **Branding** page (<https://console.cloud.google.com/auth/branding>). That's free and takes a few days. Until it's done, people see *"Google hasn't verified this app"* and click **Continue**.
+4. **Keep the signing key private.** `keys/snapbox-extension-key.pem` sits next to this folder, not in it. It's only needed to keep the same ID if you publish to the Chrome Web Store. Back it up; never share or commit it.
+
+Uploads count against your project's Drive API limits, which are free and far above what a personal tool uses. Your app's name appears on Google's consent screen, so anyone using a copy of SnapBox sees your app. People can't use it to reach your files: every sign-in is to the person's own account, and `drive.file` only sees files SnapBox uploaded to that account.
+
+### Your own Google app
+
+For forks without a built-in app, or if you'd rather not use it. In Settings, open **Use your own Google app (advanced)**.
+
+1. **Create a project.** Open <https://console.cloud.google.com/projectcreate>, name it (e.g. `SnapBox`) and click **Create**. Make sure it's selected in the project picker at the top.
+2. **Turn on the Drive API.** Open <https://console.cloud.google.com/apis/library/drive.googleapis.com> and click **Enable**.
+3. **Set up the consent screen.** Open <https://console.cloud.google.com/auth/overview> and click **Get started**:
+   - App name `SnapBox`, support email: your Gmail.
+   - **Audience: External**.
+   - Contact email: your Gmail. Agree to the policy, then **Create**.
+4. **Add yourself as a test user.** Open <https://console.cloud.google.com/auth/audience>, then under **Test users** click **Add users**, enter your Gmail and **Save**.
+5. **Copy the redirect URI** from Settings → **Use your own Google app** → **1. Redirect URI** → **Copy**.
+6. **Create the client.** Open <https://console.cloud.google.com/auth/clients> and click **Create client**:
+   - Application type: **Web application**, name `SnapBox`.
+   - Under **Authorized redirect URIs**, click **Add URI** and paste the address from step 5.
+   - Click **Create**.
+7. **Copy the Client ID** (it ends in `.apps.googleusercontent.com`). Ignore the client secret, and don't download the JSON into this folder.
+8. **Paste it** into **2. OAuth client ID** in Settings and click **Connect Google Drive**. Google says *"Google hasn't verified this app"*: it's yours, so click **Continue**, then allow access.
+
+### Troubleshooting
+
+- **"redirect_uri_mismatch"** in Google's window: the client is missing the redirect URI exactly as shown (with the trailing `/`).
+- **"access_denied" / "not a test user"**: the app is still in Testing. Publish it (owner step 3), or add the account as a test user.
+- **Asked to sign in again after a week**: the app is in Testing, where Google expires permission after 7 days. Publishing it stops that.
+- **"The Google Drive API is off"**: enable it in the same project as the client.
+- **Renamed from Media Fetcher?** Settings keeps the folder name you saved. Change **Folder in your Drive** to `SnapBox` if you want new uploads there.
+
+## Privacy and security
+
+Website, privacy policy and terms: <https://unsameh.github.io/> · [Privacy policy](https://unsameh.github.io/privacy.html) · [Terms](https://unsameh.github.io/terms.html)
+
+
+- **Your Drive:** the only permission asked for is `drive.file`. The extension can see and change only the files it uploaded itself, never anything else in your Drive.
+- **Sign-in:** standard Google OAuth in Google's own window, to *your own* Google account. The extension never sees your password.
+  - Each sign-in is checked: the answer must carry the random `state` sent with it, and Google must confirm the token was issued to *your* client ID.
+  - No client secret is used or stored.
+- **Token:** kept in `chrome.storage.session`, which is memory only, never written to disk, and not readable by the page scanner. It expires within an hour, and a fresh one is fetched quietly. **Disconnect** also revokes it at Google.
+- **Where data goes:** files go straight from the website to Google. There is no other server, no analytics and no tracking. Settings (client ID, folder name, last tab) stay in the browser's local extension storage.
+- **Websites can't drive the extension:** the page scanner can only report what it found. Downloads, previews, uploads and settings answer only to the extension's own pages.
+
+## Sharing it or putting it on GitHub
+
+Everything in this folder is safe to publish:
+
+- `config.js` holds a Google **client ID**, which is public by design.
+- The `key` in `manifest.json` is a **public** key: it only fixes the extension ID.
+- There are no client secrets, tokens, private keys or personal data.
+- The private signing key lives outside the folder, in `../keys/`.
+- `.gitignore` also blocks Google credential files (`client_secret*.json`), `*.pem` keys and packed builds, in case one lands here by mistake.
+
+Before pushing, run `git status` and check that only the extension's files are listed.
+
+People who install a copy only click **Connect Google Drive**, once the owner steps above are done.
+
+If you fork SnapBox, put your own client ID in `config.js` and your own `key` in `manifest.json`, or leave `config.js` empty so each person uses their own Google app.
+
+You may want to add a `LICENSE` file (e.g. MIT) so others know what they're allowed to do with it.
+
+## Files
+
+| File | Role |
+|---|---|
+| `manifest.json` | Permissions: `downloads`, `webRequest`, `storage`, `declarativeNetRequestWithHostAccess`, `offscreen`, `identity` (Google sign-in), access to all sites |
+| `background.js` | Network detection, per-tab lists, badge, downloads with Referer, memory stats and cleanup |
+| `drive.js` | Google sign-in, Drive folder, upload list (loaded by `background.js`) |
+| `shared.js` | Helpers used by the background worker and the offscreen page |
+| `config.js` | The built-in Google client ID (public; empty means each person uses their own Google app) |
+| `options.html/css/js` | Settings page: Google Drive client ID, folder, connect/disconnect |
+| `content.js` | Scans the page for sounds, videos and full-quality images |
+| `popup.html/css/js` | Tabs, search, preview, selection, downloads, Drive buttons, memory bar |
+| `offscreen.html/js` | Hidden helper page that fetches a file and holds it until it's saved or previewed, and streams uploads to Drive |
+| `icons/` | Toolbar icons (made from `brand/`) |
+| `brand/` | SnapBox logo and icon sources (SVG) and the logo as PNG |
+
+## Limits
+
+- **Streaming sites** (YouTube and most big video sites) play through HLS/DASH/MediaSource: the `<video>` is fed from a `blob:` address in small pieces, often with byte-range URLs (`?range=…`). Those pieces are ignored on purpose; this extension only downloads whole files. On such pages the Videos tab says so.
+- **DRM-protected** media (most music and video streaming services) can't be downloaded, and the extension doesn't try.
+- **`blob:` URLs** live only inside the page, so they can't be handed to the downloader. Usually the real file also shows up from the network side.
+- Sites that want a login or use signed URLs that have since expired can still refuse downloads.
+- Thumbnails, the preview panel and **Open** load the file without the page as Referer, so on hotlink‑protected sites they show an empty box or a "doesn't allow playing it here" note (downloading sounds and images still works).
+- CSS background images aren't scanned.
+- Chrome blocks extensions on `chrome://` pages and the Chrome Web Store.
+
+Only download or upload media you have the right to save.
+
+Google Drive and the Google Drive logo are trademarks of Google LLC. The logo (`icons/google-drive.png`, from Google's own branding images) only labels the Save to Drive buttons. SnapBox isn't made or endorsed by Google.

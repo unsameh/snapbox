@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SnapBox settings</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main>
+    <h1><img class="logo" src="icons/icon48.png" width="28" height="28" alt="">SnapBox settings</h1>
+
+    <section class="card">
+      <h2>Google Drive</h2>
+      <p class="lead" id="leadBuiltIn" hidden>Click <b>Connect Google Drive</b>, choose your Google account and allow access. That's all: files then go to a folder in <b>your</b> Drive.</p>
+      <p class="lead" id="leadOwn" hidden>This copy of SnapBox has no Google app built in, so connect it with one you create yourself (free, about 10 minutes). The steps are in the README, under <b>Save to Google Drive</b>.</p>
+
+      <div id="status" class="status off">
+        <span class="dot"></span>
+        <span id="statusText">Not set up</span>
+      </div>
+
+      <label class="field">
+        <span class="label">Folder in your Drive</span>
+        <input id="folderName" placeholder="SnapBox" spellcheck="false" maxlength="100">
+      </label>
+
+      <div class="row">
+        <button id="connect" type="button" class="primary">Connect Google Drive</button>
+        <button id="disconnect" type="button" class="ghost" hidden>Disconnect</button>
+        <button id="save" type="button" class="ghost">Save</button>
+        <span id="message" class="message" role="status"></span>
+      </div>
+
+      <details id="advanced" class="advanced">
+        <summary id="advancedTitle">Use your own Google app (advanced)</summary>
+        <p class="hint" id="advancedHint">Only if you'd rather not use SnapBox's built-in Google app. Leave the client ID empty to use the built-in one.</p>
+
+        <label class="field">
+          <span class="label">1. Redirect URI <small>(paste this into your Google OAuth client)</small></span>
+          <span class="with-button">
+            <input id="redirect" readonly spellcheck="false">
+            <button id="copyRedirect" type="button" class="ghost">Copy</button>
+          </span>
+        </label>
+
+        <label class="field">
+          <span class="label">2. OAuth client ID</span>
+          <input id="clientId" placeholder="1234567890-abc123….apps.googleusercontent.com" spellcheck="false" autocomplete="off">
+          <small class="hint">Only the client ID. Never paste a client secret here, or anywhere in this folder.</small>
+        </label>
+      </details>
+    </section>
+
+    <section class="card small">
+      <h2>What the extension can do with your Drive</h2>
+      <ul>
+        <li>It asks only for <b>"See, edit, create and delete only the specific Google Drive files you use with this app"</b>. It can't see anything else in your Drive.</li>
+        <li>The sign-in token is kept in memory only, never saved to disk, and expires within an hour. Disconnect also cancels it at Google.</li>
+        <li>Files go straight from the website to Google. Nothing passes through any other server.</li>
+      </ul>
+      <p><a href="https://unsameh.github.io/privacy.html" target="_blank" rel="noopener">Privacy policy</a> · <a href="https://unsameh.github.io/terms.html" target="_blank" rel="noopener">Terms of service</a></p>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

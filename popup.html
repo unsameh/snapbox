@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SnapBox</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="title">
+      <img class="logo" src="icons/icon32.png" width="20" height="20" alt="">
+      <h1>SnapBox</h1>
+      <span id="count" class="count">0 found</span>
+    </div>
+    <div class="actions">
+      <button id="rescan" class="ghost" title="Scan the page again">Rescan</button>
+      <button id="clear" class="ghost" title="Clear this tab's list">Clear</button>
+      <button id="settings" class="icon ghost" title="Settings (Google Drive)" aria-label="Settings"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M6.9 1.5h2.2l.35 1.75 1.1.46 1.49-.99 1.56 1.56-.99 1.49.46 1.1 1.75.35v2.2l-1.75.35-.46 1.1.99 1.49-1.56 1.56-1.49-.99-1.1.46-.35 1.75H6.9l-.35-1.75-1.1-.46-1.49.99-1.56-1.56.99-1.49-.46-1.1L1.18 9.1V6.9l1.75-.35.46-1.1-.99-1.49 1.56-1.56 1.49.99 1.1-.46Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><circle cx="8" cy="8" r="2.1" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></button>
+    </div>
+  </header>
+
+  <section class="memory" aria-label="Memory used by the extension">
+    <div class="mem-head">
+      <span class="mem-title">Memory</span>
+      <span id="memTotal" class="mem-total">…</span>
+      <button id="cleanup" class="ghost" title="Free held files, stop the preview, close the hidden helper page, and forget lists of closed tabs">Clean up</button>
+    </div>
+    <div class="mem-bar" id="memBar" title="">
+      <span class="seg files"></span><span class="seg lists"></span><span class="seg scripts"></span>
+    </div>
+    <div class="mem-legend">
+      <span><i class="dot files"></i>Held files <b id="memFiles">0 B</b></span>
+      <span><i class="dot lists"></i>Lists <b id="memLists">0 B</b></span>
+      <span><i class="dot scripts"></i>Scripts <b id="memScripts">0 B</b></span>
+    </div>
+  </section>
+
+  <div class="search-row">
+    <input type="search" id="search" placeholder="Search by name or site…" autocomplete="off" spellcheck="false">
+    <label class="small-toggle" title="Hide clips under 100 KB, like UI sounds (unknown sizes stay visible)">
+      <input type="checkbox" id="hideSmall"> Hide &lt;100 KB
+    </label>
+  </div>
+
+  <nav class="toolbar">
+    <div class="filters" role="tablist">
+      <button class="filter active" data-filter="all">All <span data-count="all">0</span></button>
+      <button class="filter" data-filter="audio">Sounds <span data-count="audio">0</span></button>
+      <button class="filter" data-filter="video">Videos <span data-count="video">0</span></button>
+      <button class="filter" data-filter="image">Images <span data-count="image">0</span></button>
+    </div>
+  </nav>
+
+  <div id="tags" class="tags" hidden aria-label="Filter by file type"></div>
+
+  <section id="viewer" class="viewer" hidden aria-label="Preview">
+    <div class="viewer-head">
+      <span id="viewerName" class="viewer-name"></span>
+      <button id="viewerClose" class="icon ghost" title="Close preview" aria-label="Close preview">✕</button>
+    </div>
+    <div id="viewerBody"></div>
+    <p class="viewer-failed">This site doesn't allow playing it here. Try Open in a new tab, or download it.</p>
+  </section>
+
+  <main>
+    <div id="streamNote" class="note" hidden>
+      <strong>This page streams its video.</strong>
+      <span id="streamNoteText"></span>
+    </div>
+    <ul id="list"></ul>
+    <div id="empty" class="empty" hidden>
+      <p><strong id="emptyTitle">No media found yet.</strong></p>
+      <p id="emptyHint">Press play on the page, then come back — files are picked up as the browser loads them.</p>
+    </div>
+  </main>
+
+  <footer>
+    <label class="select-all" title="Select every file in the list">
+      <input type="checkbox" id="selectAll"> Select all
+    </label>
+    <button id="downloadAll" class="primary" disabled>Download all</button>
+    <button id="driveAll" class="ghost drive-all" disabled title="Save to Google Drive"><img src="icons/google-drive.png" width="15" height="15" alt="" draggable="false"><span>Drive</span></button>
+  </footer>
+
+  <template id="row">
+    <li class="item">
+      <input type="checkbox" class="pick" aria-label="Select for download">
+      <button class="play" title="Preview" aria-label="Preview"></button>
+      <div class="media">
+        <span class="thumb-slot"></span>
+        <span class="badge"></span>
+      </div>
+      <div class="info">
+        <div class="name"></div>
+        <div class="meta"></div>
+      </div>
+      <div class="row-actions">
+        <button class="icon copy ghost" title="Copy link" aria-label="Copy link"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.5A1.5 1.5 0 0 0 9 1.5H3A1.5 1.5 0 0 0 1.5 3v6A1.5 1.5 0 0 0 3 10.5h.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>
+        <button class="icon open ghost" title="Open in a new tab" aria-label="Open in a new tab"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7 9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></button>
+        <button class="icon drive ghost" title="Save to Google Drive" aria-label="Save to Google Drive"><span class="drive-icon"><img src="icons/google-drive.png" width="15" height="15" alt="" draggable="false"></span><span class="drive-text"></span><span class="drive-stop" aria-hidden="true"><svg viewBox="0 0 16 16" width="11" height="11"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg></span></button>
+        <button class="dl primary">Download</button>
+      </div>
+    </li>
+  </template>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
