@@ -41,8 +41,26 @@ Click the **wand** at the top of the popup, then click something on the page: a 
 - Click, and SnapBox opens with that file **ticked** on the All tab, ready for **Download selected** or **Drive**. If your browser won't open the popup by itself, a note on the page says to click the SnapBox icon. The file is ticked when you do.
 - Clicking on text or empty space shows "No sound, video or image here", and picking carries on. **Esc** or **Cancel** stops.
 - It looks through overlays (a clear layer over a video), wrappers (a play button whose sound is set on its player), `<picture>` and `srcset` (takes the largest), linked originals, and background images.
-- Streamed videos (YouTube and similar) have no file to save. The picker says so instead of picking them.
+- **Streamed players** (the video comes in pieces, like on Pinterest) are matched to what SnapBox found for them: the whole file if the site also has one, or the stream itself. If SnapBox hasn't found it yet, let the video play a moment and try again.
 - It doesn't work on pages SnapBox can't read, like `brave://` pages or the Web Store. If the page was open before you installed or reloaded SnapBox, reload the page first.
+
+## Streamed videos (HLS)
+
+Many sites (Pinterest, news and course sites) don't play one video file. The player reads a playlist (`.m3u8`) and loads the video in short pieces. SnapBox reads that playlist and joins the pieces back into one file.
+
+- Streams show up once the video starts playing, as one row per video named after the page, with an **HLS** tag and "stream in pieces · 720p · 0:42". SnapBox picks the best quality and skips the other quality levels.
+- **Download** joins the pieces. The button shows the progress (`37% · Stop`). Click it again to stop. **Drive** works the same way, and the pieces are sent up as they arrive.
+- File types:
+  - streams made of `.ts` pieces save as **`.ts`**. VLC, Premiere Pro, DaVinci Resolve and most editors open these;
+  - streams made of MP4 pieces save as **`.mp4`**;
+  - when a stream keeps its sound apart, you get two files: `name.mp4` (picture) and `name (sound).m4a`. Put them together in your editor.
+- **Not saved, on purpose:**
+  - encrypted streams (DRM or AES keys: the site has locked them);
+  - live streams (they never end);
+  - YouTube.
+
+  These aren't listed.
+- DASH streams (`.mpd`) aren't joined.
 
 ## How files are found
 
@@ -199,13 +217,14 @@ You may want to add a `LICENSE` file (e.g. MIT) so others know what they're allo
 | `options.html/css/js` | Settings page: Google Drive client ID, folder, connect/disconnect |
 | `content.js` | Scans the page for sounds, videos and full-quality images |
 | `popup.html/css/js` | Tabs, search, preview, selection, downloads, Drive buttons, memory bar |
+| `hls.js` | Reads HLS playlists: best quality, separate sound, encrypted or live, the list of pieces |
 | `offscreen.html/js` | Hidden helper page that fetches a file and holds it until it's saved or previewed, and streams uploads to Drive |
 | `icons/` | Toolbar icons (made from `brand/`) |
 | `brand/` | SnapBox logo and icon sources (SVG) and the logo as PNG |
 
 ## Limits
 
-- **Streaming sites** (YouTube and most big video sites) play through HLS/DASH/MediaSource: the `<video>` is fed from a `blob:` address in small pieces, often with byte-range URLs (`?range=…`). Those pieces are ignored on purpose; this extension only downloads whole files. On such pages the Videos tab says so.
+- **Streams:** SnapBox joins unencrypted HLS streams (see Streamed videos). It doesn't save YouTube, DASH (`.mpd`), live or encrypted streams, or byte-range pieces (`?range=…`). On pages like that, the Videos tab says so.
 - **DRM-protected** media (most music and video streaming services) can't be downloaded, and the extension doesn't try.
 - **`blob:` URLs** live only inside the page, so they can't be handed to the downloader. Usually the real file also shows up from the network side.
 - Sites that want a login or use signed URLs that have since expired can still refuse downloads.

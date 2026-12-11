@@ -219,8 +219,10 @@
       if (!/^https?:/i.test(url) || out.some((o) => o.url === url)) return;
       out.push({ url, kind, label: label || '', ...extra });
     };
+    let streamedEl = null;
     const fromMediaEl = (m) => {
       const kind = m.tagName === 'AUDIO' ? 'audio' : 'video';
+      if ((m.currentSrc || m.getAttribute('src') || '').startsWith('blob:')) streamedEl ||= m;
       let poster = '';
       if (kind === 'video' && m.poster) { try { poster = new URL(m.poster, location.href).href; } catch {} }
       const extra = poster ? { poster } : {};
@@ -272,9 +274,65 @@
         if (m && !m[1].startsWith('data:')) push(m[1], 'image', nearbyLabel(node));
       }
       if (out.length) return { items: out, box: node, streamed };
+      if (streamedEl) {
+        const matched = matchStreamed(streamedEl);
+        if (matched.length) return { items: matched, box: streamedEl, streamed, matched: true };
+      }
     }
-    return { items: out, box: el, streamed };
+    return { items: out, box: streamedEl || el, streamed };
   }
+
+  // Streaming players (Pinterest, many news sites) feed the <video> from a
+  // blob: address, but often SnapBox has already found the same video as a
+  // whole file. Match it: by poster, or by an id shared with the poster or the
+  // player's attributes (e.g. …/thumbnails/…/<hash>.jpg and …/720p/…/<hash>.mp4).
+  let foundVideos = [];
+  function refreshFoundVideos() {
+    try {
+      chrome.runtime.sendMessage({ type: 'pick-videos' })
+        .then((list) => { if (Array.isArray(list)) foundVideos = list; }).catch(() => {});
+    } catch {}
+  }
+
+  function idTokens(text) {
+    const out = new Set();
+    for (const raw of String(text || '').split(/\s+/)) {
+      let path = raw;
+      try { path = new URL(raw, location.href).pathname; } catch {}
+      for (const t of path.match(/[A-Za-z0-9_-]{10,}/g) || []) {
+        if (/\d/.test(t) && /[A-Za-z]/.test(t)) out.add(t.toLowerCase());
+      }
+    }
+    return out;
+  }
+
+  function matchStreamed(video) {
+    const videos = foundVideos;
+    if (!videos.length) return [];
+    let poster = '';
+    try { poster = video.poster ? new URL(video.poster, location.href).href : ''; } catch {}
+    const byPoster = poster && videos.filter((v) => v.poster === poster);
+    if (byPoster?.length) return byPoster.map(asPick);
+
+    // Ids from the poster and the player's attributes, a few levels up.
+    const mine = new Set();
+    for (let n = video, d = 0; n && n.nodeType === 1 && d < 5; n = n.parentElement, d++) {
+      for (const a of n.attributes) if (!a.value.startsWith('blob:')) for (const t of idTokens(a.value)) mine.add(t);
+      if (d > 0) for (const img of [...n.querySelectorAll('img')].slice(0, 3)) for (const t of idTokens(img.currentSrc || img.src)) mine.add(t);
+    }
+    let best = [], bestScore = 0;
+    for (const v of videos) {
+      let score = 0;
+      for (const t of idTokens(v.url)) if (mine.has(t)) score++;
+      if (score > bestScore) { best = [v]; bestScore = score; } else if (score && score === bestScore) best.push(v);
+    }
+    if (best.length) return best.map(asPick);
+    // Only one video found on the whole page: that's the one.
+    if (videos.length === 1) return videos.map(asPick);
+    return [];
+  }
+
+  const asPick = (v) => ({ url: v.url, kind: 'video', label: v.label, ...(v.poster && { poster: v.poster }) });
 
   /** What's under the pointer, looking through overlays (play buttons, shields). */
   function mediaAt(x, y) {
@@ -295,14 +353,16 @@
       let name = '';
       try { name = decodeURIComponent(new URL(it.url).pathname.split('/').pop() || ''); } catch {}
       const more = found.items.length > 1 ? ` +${found.items.length - 1}` : '';
-      return `${KIND_WORD[it.kind]} · ${name.slice(0, 60) || it.label || 'file'}${more}`;
+      return `${KIND_WORD[it.kind]} · ${name.slice(0, 60) || it.label || 'file'}${more}${found.matched ? ' (the file behind this player)' : ''}`;
     }
-    if (found.streamed) return 'Streamed video: there is no file to save';
+    if (found.streamed) return 'Streamed video: SnapBox hasn\'t found its file. Let it play a moment, or check the Videos tab';
     return 'No sound, video or image here';
   }
 
   function startPicker() {
     if (picker) return;
+    refreshFoundVideos();
+    const videoTimer = setInterval(refreshFoundVideos, 1500); // new files turn up as players load
     const host = document.createElement('snapbox-picker');
     host.style.cssText = 'all:initial;position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
     const root = host.attachShadow({ mode: 'closed' });
@@ -332,7 +392,6 @@
     }
     (document.body || document.documentElement).append(host);
 
-    let last = null;
     let toastTimer = null;
     const say = (msg, ms = 2500) => {
       toast.textContent = msg;
@@ -342,7 +401,6 @@
     };
     const show = (x, y) => {
       const found = mediaAt(x, y);
-      last = found;
       if (!found.box) { box.style.display = tip.style.display = 'none'; return; }
       const r = found.box.getBoundingClientRect();
       Object.assign(box.style, { display: 'block', left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px` });
@@ -386,12 +444,13 @@
     for (const [t, fn] of listeners) window.addEventListener(t, fn, true);
     const prevCursor = document.documentElement.style.cursor;
     document.documentElement.style.cursor = 'crosshair';
-    picker = { host, listeners, prevCursor, get last() { return last; } };
+    picker = { host, listeners, prevCursor, videoTimer };
   }
 
   function stopPicker(tellOthers) {
     if (!picker) return;
     for (const [t, fn] of picker.listeners) window.removeEventListener(t, fn, true);
+    clearInterval(picker.videoTimer);
     document.documentElement.style.cursor = picker.prevCursor;
     picker.host.remove();
     picker = null;

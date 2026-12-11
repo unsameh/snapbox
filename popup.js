@@ -64,6 +64,8 @@ function extFor(item) {
 }
 
 function fileNameFor(item, index) {
+  // A stream's playlist is called "master.m3u8" or similar: name it after the page.
+  if (item.stream) return `${sanitize(item.label || '').slice(0, 80) || `video-${index + 1}`}.${item.hls?.format?.ext || 'mp4'}`;
   let name = '';
   try {
     name = decodeURIComponent(new URL(item.url).pathname.split('/').pop() || '');
@@ -195,6 +197,43 @@ function iconDone(button, title) {
   setTimeout(() => { button.classList.remove('ok'); button.title = original; }, 1200);
 }
 
+function formatDuration(s) {
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(Math.floor(s % 60)).padStart(2, '0');
+  return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+}
+
+// Streams being joined: url -> { state, got, pieces, error, separateSound }
+const streams = new Map();
+const dlButtons = new Map(); // stream url -> its Download button
+
+function showStream(btn, job) {
+  if (!btn) return;
+  btn.classList.toggle('stopping', job.state === 'joining');
+  if (job.state === 'joining') {
+    const pct = job.pieces ? Math.min(99, Math.floor((job.got / job.pieces) * 100)) : 0;
+    btn.textContent = `${pct}% · Stop`;
+    btn.title = `Joining the stream: ${job.got || 0} of ${job.pieces || '?'} pieces. Click to stop.`;
+  } else {
+    btn.textContent = 'Download';
+    btn.title = job.state === 'done'
+      ? job.separateSound ? 'Saved as two files: the video and its sound (this stream keeps them apart).' : 'Saved.'
+      : job.state === 'failed' ? job.error || 'The stream could not be saved' : '';
+  }
+}
+
+function noteStream(job) {
+  const before = streams.get(job.url)?.state;
+  streams.set(job.url, job);
+  const btn = dlButtons.get(job.url);
+  if (!btn?.isConnected) return;
+  showStream(btn, job);
+  if (before === 'joining' && job.state !== 'joining') {
+    flash(btn, job.state === 'done' ? (job.separateSound ? 'Saved (2 files)' : 'Saved') : job.state === 'stopped' ? 'Stopped' : 'Failed', 2400);
+  }
+}
+
 function flash(button, text, ms = 1400) {
   const original = button.dataset.label || button.textContent;
   button.dataset.label = original;
@@ -217,13 +256,15 @@ function render() {
   for (const url of selected) if (!listed.has(url)) selected.delete(url);
 
   // Videos tab on a streaming site (YouTube and the like): say why it's empty.
-  const showStreamNote = (filter === 'video' || filter === 'all') && streamInfo.streamed > 0;
+  // (Not when SnapBox already has a video for it: a whole file or a stream it can join.)
+  const showStreamNote = (filter === 'video' || filter === 'all') && streamInfo.streamed > 0 &&
+    !pool().some((i) => i.kind === 'video');
   $('#streamNote').hidden = !showStreamNote;
   if (showStreamNote) {
     const site = streamInfo.host.replace(/^www\./, '') || 'This site';
     $('#streamNoteText').textContent =
-      `${site} plays video in small pieces through the page (a blob: address), not as one file. ` +
-      'SnapBox only downloads whole files, so streamed video can\'t be saved here.';
+      `${site} plays video in small pieces. SnapBox can join HLS streams once the video has started playing; ` +
+      'if nothing shows up, the stream is encrypted, live, YouTube, or a format SnapBox doesn\'t join (DASH).';
   }
 
   renderTags();
@@ -255,7 +296,16 @@ function render() {
     row.querySelector('.name').textContent = name;
     row.querySelector('.name').title = item.url;
     row.dataset.url = item.url;
-    row.querySelector('.meta').textContent = [
+    if (item.stream) {
+      const h = item.hls || {};
+      row.querySelector('.meta').textContent = [
+        'stream in pieces',
+        h.height ? `${h.height}p` : '',
+        h.duration ? formatDuration(h.duration) : '',
+        h.audioUrl ? 'sound separate' : '',
+        hostOf(item.url),
+      ].filter(Boolean).join(' · ');
+    } else row.querySelector('.meta').textContent = [
       item.width && item.height ? `${item.width}×${item.height}` : item.width ? `${item.width} px wide` : '',
       item.original ? 'linked original' : '',
       formatSize(item.size),
@@ -263,8 +313,18 @@ function render() {
       item.kind === 'image' ? '' : item.source === 'page' ? 'on page' : 'loaded',
     ].filter(Boolean).join(' · ');
 
+    if (item.stream) dlButtons.set(item.url, row.querySelector('.dl'));
+    if (item.stream && streams.has(item.url)) showStream(row.querySelector('.dl'), streams.get(item.url));
     row.querySelector('.dl').addEventListener('click', async (e) => {
       const btn = e.currentTarget;
+      if (item.stream && streams.get(item.url)?.state === 'joining') {
+        chrome.runtime.sendMessage({ type: 'stream-cancel', url: item.url });
+        return;
+      }
+      if (item.stream) {
+        try { await download(item, index); } catch (err) { btn.title = err.message; flash(btn, 'Failed', 2400); }
+        return; // progress comes from the background
+      }
       btn.disabled = true;
       try {
         await download(item, index);
@@ -913,6 +973,7 @@ document.addEventListener('keydown', (e) => {
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg?.type === 'media-updated' && msg.tabId === tabId) refresh();
   if (msg?.type === 'drive-updated' && msg.upload?.url) noteUpload(msg.upload);
+  if (msg?.type === 'stream-updated' && msg.job?.url) noteStream(msg.job);
 });
 
 // ---------- init ----------
@@ -926,6 +987,7 @@ const saved = await chrome.storage.local.get(['hideSmall', 'lastTab']);
 $('#hideSmall').checked = hideSmall;
 setFilter(saved.lastTab || 'all');
 for (const u of (await chrome.runtime.sendMessage({ type: 'drive-uploads' }).catch(() => [])) || []) noteUpload(u);
+for (const j of (await chrome.runtime.sendMessage({ type: 'stream-jobs' }).catch(() => [])) || []) streams.set(j.url, j);
 {
   const cached = await chrome.runtime.sendMessage({ type: 'drive-folders', cachedOnly: true }).catch(() => null);
   if (cached && !cached.error) driveDest = { ...driveDest, ...cached };

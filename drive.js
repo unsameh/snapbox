@@ -328,6 +328,7 @@ async function startDriveUploads(items) {
       name: String(it.filename || 'media').slice(0, 200),
       pageUrl: it.pageUrl || '',
       kind: ['audio', 'video', 'image'].includes(it.kind) ? it.kind : '',
+      ...(findItem(it.url.split('#')[0])?.stream === 'hls' && { hls: findItem(it.url.split('#')[0]).hls }),
       state: 'waiting',
       sent: 0,
       total: null,
@@ -351,7 +352,8 @@ async function startDriveUploads(items) {
       if (!jobs.length) return;
       for (const j of jobs) {
         const referer = j.pageUrl ? refererFor(j.url, j.pageUrl) : null;
-        j.ruleId = referer ? await addRefererRule(j.url, referer) : null;
+        // A stream's pieces come from its whole host(s), not one address.
+        j.ruleId = !referer ? null : j.hls ? await addHostRule(j.hls.hosts, referer) : await addRefererRule(j.url, referer);
       }
       // …or while the Referer rules were being added.
       const send = await withUploads((all) => jobs.filter((j) => {
@@ -363,7 +365,7 @@ async function startDriveUploads(items) {
       await toOffscreen({
         type: 'drive-start',
         token,
-        jobs: send.map(({ id, url, name, folderId }) => ({ id, url, name, folderId })),
+        jobs: send.map(({ id, url, name, folderId, hls }) => ({ id, url, name, folderId, hls })),
       });
     } catch (e) {
       console.warn('[SnapBox] Drive', e);

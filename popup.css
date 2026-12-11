@@ -363,3 +363,7 @@ footer { position: relative; }
 @keyframes picked { 0%, 30% { background: color-mix(in srgb, var(--accent) 32%, transparent); } }
 .pick-note { margin: 0; padding: 6px 14px; font-size: 12px; color: #fff; background: #b45309; }
 .pick-note[hidden] { display: none; }
+
+/* A stream being joined: its Download button shows progress and stops it. */
+.dl.stopping { background: #e03131; border-color: #e03131; font-variant-numeric: tabular-nums; }
+.dl.stopping:hover { background: #c92a2a; }

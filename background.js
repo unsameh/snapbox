@@ -5,7 +5,7 @@
 // The list lives in memory and is mirrored to chrome.storage.session so it
 // survives the service worker being suspended.
 
-importScripts('config.js', 'shared.js', 'drive.js');
+importScripts('config.js', 'shared.js', 'hls.js', 'drive.js');
 
 const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'weba'];
 const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', 'avi'];
@@ -13,6 +13,7 @@ const AUDIO_SET = new Set(AUDIO_EXT);
 const VIDEO_SET = new Set(VIDEO_EXT);
 
 // Pieces of adaptive streams (HLS/DASH): useless on their own, so ignored.
+// (HLS playlists are handled on their own: see "streams" below.)
 const SEGMENT_EXT = new Set(['ts', 'm4s', 'm3u8', 'mpd', 'm4f', 'cmfv', 'cmfa', 'aac_seg']);
 const SEGMENT_MIME = new Set(['video/mp2t', 'video/iso.segment', 'audio/iso.segment']);
 
@@ -109,7 +110,7 @@ function addItem(tabId, item) {
     return changed;
   }
   if (Object.keys(tab).length >= MAX_PER_TAB) return false;
-  tab[item.url] = { ...item, ext: extFromUrl(item.url), firstSeen: Date.now() };
+  tab[item.url] = { ...item, ext: item.ext || extFromUrl(item.url), firstSeen: Date.now() };
   return true;
 }
 
@@ -126,6 +127,7 @@ function commit(tabId, changed) {
 chrome.webRequest.onBeforeRequest.addListener(
   (d) => {
     if (d.tabId < 0) return;
+    delete streamKids[d.tabId];
     mutate(() => {
       if (state[d.tabId]) {
         delete state[d.tabId];
@@ -143,6 +145,7 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (!/^https?:/i.test(d.url)) return;
 
     const mime = header(d.responseHeaders, 'content-type');
+    if (isHls(d.url, mime)) { noteStream(d.tabId, d.url, d.documentUrl || d.initiator || ''); return; }
     const kind = classify(d.url, mime);
     if (!kind) return;
 
@@ -162,7 +165,89 @@ chrome.webRequest.onHeadersReceived.addListener(
   ['responseHeaders']
 );
 
+// ---------- streams (HLS) ----------
+// A player that loads a video in pieces first loads its playlist (.m3u8).
+// SnapBox reads it once to see what it is: one entry per video, at its best
+// quality, with its length. The quality-level playlists of a video it already
+// listed are skipped, and encrypted or live streams aren't listed.
+
+const streamKids = {}; // tabId -> Set of playlist URLs that belong to a listed stream
+const streamChecking = new Set(); // `${tabId} ${url}`
+
+async function noteStream(tabId, url, pageUrl) {
+  url = url.split('#')[0];
+  const key = `${tabId} ${url}`;
+  if (hlsBlocked(url) || streamChecking.has(key) || streamKids[tabId]?.has(url)) return;
+  await ready;
+  if (state[tabId]?.[url]) return;
+  streamChecking.add(key);
+  try {
+    const plan = await withHostReferer([new URL(url).hostname], pageUrl, () => hlsPlan(url, swFetchText));
+    if (!plan.ok) return;
+    const kids = (streamKids[tabId] ||= new Set());
+    for (const k of plan.kids || []) kids.add(k);
+    let title = '';
+    try { title = (await chrome.tabs.get(tabId)).title || ''; } catch {}
+    await mutate(() => {
+      // A quality level listed before its master playlist arrived: drop it.
+      for (const k of plan.kids || []) if (state[tabId]?.[k]?.stream) delete state[tabId][k];
+      if (kids.has(url)) return; // a quality level of a stream already listed
+      const { kids: _k, ok: _o, ...hls } = plan;
+      commit(tabId, addItem(tabId, {
+        url,
+        kind: hls.format.mime.startsWith('audio/') ? 'audio' : 'video',
+        ext: 'hls',
+        stream: 'hls',
+        hls,
+        label: title.slice(0, 160),
+        source: 'network',
+        pageUrl,
+      }) || true);
+    });
+  } catch (e) {
+    console.warn('[SnapBox] stream', url, e);
+  } finally {
+    streamChecking.delete(key);
+  }
+}
+
+async function swFetchText(u) {
+  const res = await fetch(u, { credentials: 'include', cache: 'no-store' });
+  if (!res.ok) throw new Error(`The site refused the stream (HTTP ${res.status})`);
+  return res.text();
+}
+
+/** Runs fn with the page as Referer on SnapBox's own requests to these hosts. */
+async function withHostReferer(hosts, pageUrl, fn) {
+  const referer = pageUrl ? refererFor(`https://${hosts[0]}/`, pageUrl) || refererFor(`http://${hosts[0]}/`, pageUrl) : null;
+  const ruleId = referer && hosts.length ? await addHostRule(hosts, referer) : null;
+  try { return await fn(); } finally { if (ruleId) removeRule(ruleId); }
+}
+
+function addHostRule(hosts, referer) {
+  return withRules(async () => {
+    const rules = await chrome.declarativeNetRequest.getSessionRules();
+    const id = rules.reduce((max, r) => Math.max(max, r.id), 0) + 1;
+    await chrome.declarativeNetRequest.updateSessionRules({
+      addRules: [{
+        id,
+        priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: [{ header: 'Referer', operation: 'set', value: referer }] },
+        condition: { requestDomains: hosts.slice(0, 50), tabIds: [chrome.tabs.TAB_ID_NONE] },
+      }],
+    });
+    return id;
+  });
+}
+
+/** The listed item for a URL on any tab (streams keep their plan there). */
+function findItem(url) {
+  for (const tab of Object.values(state)) if (tab[url]) return tab[url];
+  return null;
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
+  delete streamKids[tabId];
   mutate(() => {
     if (state[tabId]) { delete state[tabId]; persist(); }
   });
@@ -194,6 +279,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         opened = true;
       } catch { /* some browsers only open it from a click on the icon */ }
       sendResponse({ opened });
+    });
+    return true;
+  }
+
+  // The picker, for a streamed <video>: which video files were found on this tab?
+  if (msg?.type === 'pick-videos' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
+    mutate(() => {
+      sendResponse(Object.values(state[sender.tab.id] || {})
+        .filter((i) => i.kind === 'video')
+        .map(({ url, poster, label, firstSeen }) => ({ url, poster: poster || '', label: label || '', firstSeen })));
     });
     return true;
   }
@@ -282,6 +377,23 @@ function handleExtensionMessage(msg, sender, sendResponse) {
       (e) => sendResponse({ ok: false, error: String(e?.message || e) })
     );
     return true;
+  }
+
+  // From the offscreen page while it joins a stream.
+  if (msg?.type === 'stream-progress') {
+    if (streamJobs.get(msg.url)?.state === 'joining') streamNote(msg.url, { got: msg.got, pieces: msg.pieces });
+    return false;
+  }
+
+  if (msg?.type === 'stream-cancel') {
+    if (streamJobs.get(msg.url)?.state === 'joining') toOffscreen({ type: 'stream-cancel', url: msg.url }).catch(() => {});
+    sendResponse(true);
+    return false;
+  }
+
+  if (msg?.type === 'stream-jobs') {
+    sendResponse([...streamJobs.values()]);
+    return false;
   }
 
   if (msg?.type === 'memory-stats') {
@@ -411,6 +523,8 @@ async function fetchWithReferer(url, pageUrl, { preview = false } = {}) {
 
 async function downloadWithReferer({ url, filename, pageUrl, kind }) {
   url = url.split('#')[0];
+  const listed = findItem(url);
+  if (listed?.stream === 'hls') return startStreamDownload(listed, filename, pageUrl);
   if (kind === 'video') return downloadDirect({ url, filename });
   const fetched = await fetchWithReferer(url, pageUrl);
   filename = fixExtension(filename, fetched.mime);
@@ -430,6 +544,63 @@ async function downloadWithReferer({ url, filename, pageUrl, kind }) {
   }
   blobForDownload.set(downloadId, fetched.blobUrl);
   return downloadId;
+}
+
+// A stream is fetched piece by piece, which takes a while: it runs on its own
+// (the popup shows its progress and can stop it) and is saved once joined.
+const streamJobs = new Map(); // stream URL -> { got, pieces, state, error }
+
+function streamNote(url, patch) {
+  const job = { ...(streamJobs.get(url) || {}), ...patch, url };
+  streamJobs.set(url, job);
+  chrome.runtime.sendMessage({ type: 'stream-updated', job }).catch(() => {});
+  if (['done', 'failed', 'stopped'].includes(job.state)) setTimeout(() => {
+    if (streamJobs.get(url) === job) streamJobs.delete(url);
+  }, 60_000);
+}
+
+function startStreamDownload(item, filename, pageUrl) {
+  const url = item.url;
+  if (streamJobs.get(url)?.state === 'joining') return 'already';
+  streamNote(url, { state: 'joining', got: 0, pieces: item.hls.pieces, error: '' });
+  (async () => {
+    const plan = item.hls;
+    let res;
+    activeFetches++;
+    try {
+      await ensureOffscreen();
+      res = await withHostReferer(plan.hosts, pageUrl || item.pageUrl, () => toOffscreen({
+        type: 'stream-blob', url, videoUrl: plan.videoUrl, audioUrl: plan.audioUrl,
+        format: plan.format, audioFormat: plan.audioFormat, pieces: plan.pieces,
+      }));
+    } catch (e) {
+      res = { ok: false, error: String(e?.message || e) };
+    } finally {
+      activeFetches--;
+    }
+    if (!res?.ok) {
+      streamNote(url, { state: res?.stopped ? 'stopped' : 'failed', error: res?.stopped ? '' : res?.error || 'The stream could not be saved' });
+      return;
+    }
+    const names = hlsNames(filename || item.label || 'video', plan);
+    try {
+      for (const [part, name] of [[res.video, names.video], [res.audio, names.audio]]) {
+        if (!part) continue;
+        let id;
+        try {
+          id = await chrome.downloads.download({ url: part.blobUrl, filename: name, conflictAction: 'uniquify' });
+        } catch {
+          id = await chrome.downloads.download({ url: part.blobUrl, filename: name.replace(/^.*(\.[a-z0-9]+)$/i, 'video$1'), conflictAction: 'uniquify' });
+        }
+        blobForDownload.set(id, part.blobUrl);
+      }
+      streamNote(url, { state: 'done', got: plan.pieces, separateSound: !!res.audio });
+    } catch (e) {
+      for (const part of [res.video, res.audio]) if (part) toOffscreen({ type: 'revoke', blobUrl: part.blobUrl }).catch(() => {});
+      streamNote(url, { state: 'failed', error: String(e?.message || e) });
+    }
+  })();
+  return 'started';
 }
 
 chrome.downloads.onChanged.addListener((delta) => {

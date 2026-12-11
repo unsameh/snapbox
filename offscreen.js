@@ -52,6 +52,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'stream-blob') {
+    streamBlob(msg).then(sendResponse, (e) => sendResponse({
+      ok: false,
+      stopped: !!streamAborts.get(msg.url)?.signal.aborted,
+      error: String(e?.message || e),
+    })).finally(() => streamAborts.delete(msg.url));
+    return true;
+  }
+
+  if (msg.type === 'stream-cancel') {
+    streamAborts.get(msg.url)?.abort();
+    sendResponse(true);
+    return false;
+  }
+
   if (msg.type === 'revoke') {
     release(msg.blobUrl);
     sendResponse(true);
@@ -61,7 +76,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'stats') {
     let heldBytes = 0;
     for (const { size } of held.values()) heldBytes += size;
-    heldBytes += driveBuffered;
+    heldBytes += driveBuffered + streamBuffered;
     sendResponse({
       heldBytes,
       heldCount: held.size,
@@ -99,6 +114,51 @@ async function fetchBlob(url) {
   }
   const blob = await res.blob();
   return { ok: true, blobUrl: URL.createObjectURL(blob), mime: type, size: blob.size };
+}
+
+// ---------- streams (HLS) ----------
+// Joins a stream's pieces into one file, kept as a blob: URL for Chrome to
+// save. A separate sound track becomes a second file.
+
+const streamAborts = new Map(); // stream URL -> AbortController
+let streamBuffered = 0;
+
+async function streamBlob({ url, videoUrl, audioUrl, format, audioFormat, pieces }) {
+  const abort = new AbortController();
+  streamAborts.set(url, abort);
+  let got = 0;
+  let mine = 0; // bytes this download holds while joining, for the memory bar
+  let lastReport = 0;
+  const onPiece = (bytes) => {
+    got++;
+    mine += bytes.length;
+    streamBuffered += bytes.length;
+    const now = Date.now();
+    if (now - lastReport > 300 || got === pieces) {
+      lastReport = now;
+      chrome.runtime.sendMessage({ type: 'stream-progress', url, got, pieces }).catch(() => {});
+    }
+  };
+  const collect = async (mediaUrl, mime) => {
+    const parts = [];
+    for await (const bytes of hlsBytes(mediaUrl, { signal: abort.signal, onPiece })) parts.push(bytes);
+    const blob = new Blob(parts, { type: mime });
+    if (!blob.size) throw new Error('The stream is empty');
+    return blob;
+  };
+  try {
+    const video = await collect(videoUrl, format.mime);
+    // A neutral type: given "audio/mp4", the browser renames "….m4a" to "….mp4".
+    const audio = audioUrl ? await collect(audioUrl, 'application/octet-stream') : null;
+    const keep = (blob) => {
+      const blobUrl = URL.createObjectURL(blob);
+      held.set(blobUrl, { size: blob.size, preview: false });
+      return { blobUrl, size: blob.size };
+    };
+    return { ok: true, video: keep(video), audio: audio ? keep(audio) : null };
+  } finally {
+    streamBuffered -= mine; // now counted as held files, or freed
+  }
 }
 
 // ---------- Google Drive upload ----------
@@ -166,14 +226,48 @@ async function google(url, init, signal) {
 }
 
 async function uploadOne(job, signal) {
+  if (job.hls) return uploadStream(job, signal);
   // 1. Open the file on the site (the worker has set the page as Referer).
   const src = await fetch(job.url, { credentials: 'include', cache: 'no-store', signal });
   if (!src.ok) throw new Error(`The site refused the file (HTTP ${src.status})`);
   const mime = (src.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (mime === 'text/html') throw new Error('The site sent a web page instead of the file');
   const encoded = (src.headers.get('content-encoding') || 'identity') !== 'identity';
-  let total = encoded ? null : Number(src.headers.get('content-length')) || null;
+  const total = encoded ? null : Number(src.headers.get('content-length')) || null;
   const name = fixExtension(job.name, mime);
+  const reader = src.body.getReader();
+  async function* body() {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        if (value?.length) yield value;
+      }
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+  }
+  return uploadBytes(job, { name, mime, total, source: body() }, signal);
+}
+
+/** A stream: its pieces are joined on the way up. A separate sound track is a second file. */
+async function uploadStream(job, signal) {
+  const plan = job.hls;
+  const names = hlsNames(job.name, plan);
+  const file = await uploadBytes(job, {
+    name: names.video, mime: plan.format.mime, total: null, source: hlsBytes(plan.videoUrl, { signal }),
+  }, signal);
+  if (plan.audioUrl) {
+    await uploadBytes(job, {
+      name: names.audio, mime: plan.audioFormat?.mime || 'audio/mp4',
+      total: null, source: hlsBytes(plan.audioUrl, { signal }),
+    }, signal);
+  }
+  return file;
+}
+
+/** Uploads bytes from an async iterable to Drive, in pieces, as one file. */
+async function uploadBytes(job, { name, mime, total, source }, signal) {
   await report({ id: job.id, state: 'uploading', sent: 0, total, name });
 
   // 2. Start a Drive upload session in the folder.
@@ -191,7 +285,6 @@ async function uploadOne(job, signal) {
   if (!session?.startsWith('https://www.googleapis.com/')) throw new Error('Drive sent no upload address');
 
   // 3. Stream: read from the site, send each full piece, the rest at the end.
-  const reader = src.body.getReader();
   const pieces = [];
   let buffered = 0;
   let sent = 0;
@@ -210,16 +303,16 @@ async function uploadOne(job, signal) {
   };
 
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (value?.length) { pieces.push(value); buffered += value.length; driveBuffered = buffered; }
+    for await (const value of source) {
+      pieces.push(value);
+      buffered += value.length;
+      driveBuffered = buffered;
       while (buffered > CHUNK) { // strictly more: the final piece (sent with the total) is never empty
         const piece = take(CHUNK);
         driveBuffered = buffered;
         ({ sent, file } = await sendPiece(session, piece, sent, null, signal));
         await report({ id: job.id, state: 'uploading', sent, total });
       }
-      if (done) break;
     }
     const last = take(buffered);
     total = sent + last.length;
@@ -229,7 +322,7 @@ async function uploadOne(job, signal) {
     if (signal.aborted) { // tell Drive to drop the half-done file
       fetch(session, { method: 'DELETE', headers: { Authorization: `Bearer ${driveToken}` } }).catch(() => {});
     }
-    reader.cancel().catch(() => {});
+    source.return?.().catch?.(() => {});
     throw e;
   }
   if (!file) throw new Error('Drive did not confirm the upload');
