@@ -48,7 +48,7 @@ What the installer does, once:
 - registers the helper with Chrome, Brave, Edge, Chromium, Vivaldi (and Arc on Mac), so they may start it for SnapBox, and only for SnapBox;
 - starts it once to make sure it works.
 
-After that you never start it yourself: the browser starts it in the background when SnapBox needs it, and it quits after 15 minutes with nothing to do. No window stays open and nothing runs at login. The **green dot** next to "N found" in the popup means it's ready. Files are saved in the **SnapBox** folder in your Downloads.
+After that you never start it yourself: the browser starts it in the background when SnapBox needs it, and it quits after 15 minutes with nothing to do. No window stays open and nothing runs at login. The **green dot** next to "N found" in the popup means it's ready. Files are saved in the **SnapBox** folder in your **Movies** folder on a Mac (`~/Movies/SnapBox`), or in your Downloads on Windows and Linux.
 
 #### On a Mac
 
@@ -59,7 +59,7 @@ After that you never start it yourself: the browser starts it in the background 
 3. A Terminal window shows the steps. If macOS offers to install the developer tools (that's how it gets Python), click **Install**, wait, then double-click the file again.
 4. When it says **Done**, close the window and reload SnapBox in `chrome://extensions`.
 
-The first time a video is saved, macOS may ask whether Python can use your Downloads folder: click **Allow**.
+On a Mac the helper saves to `~/Movies/SnapBox`, not Downloads: macOS protects Downloads, and a helper started in the background by the browser can't ask for access, so it would fail with "Operation not permitted". If the folder it was told to use is refused, it switches to `~/Movies/SnapBox` (or `~/SnapBox`) by itself.
 
 #### On Windows (10 and 11)
 
@@ -85,10 +85,11 @@ Double-click **Uninstall SnapBox Helper (Mac)** or **Uninstall SnapBox Helper (W
 ## The popup
 
 - **Memory bar** (at the top) shows roughly what the extension is using, and **Clean up** frees it (see below).
-- **Tabs: All · Sounds · Videos · Images.** All shows everything together; the others one kind each. The popup opens on All the first time, then remembers the last tab you used. If that tab has nothing on the current page, it opens the tab that does (All when several do) without changing your saved choice; if files turn up later while it's open, it moves to them too, until you pick a tab yourself.
+- **Tabs: All · Sounds · Videos · Images · Fonts.** All shows sounds, videos and images together; the others one kind each. Fonts are only in their own tab (see [Fonts](#fonts)). The popup opens on All the first time, then remembers the last tab you used. If that tab has nothing on the current page, it opens the tab that does (All when several do) without changing your saved choice; if files turn up later while it's open, it moves to them too, until you pick a tab yourself.
 - **Type tags** (PNG · SVG · JPG · MP4 …) appear under the tabs when a tab has more than one file type. Turn on one or more to show only those types; **Show all** turns them off. Download all / Select all follow the tags.
 - **Search** filters the current tab by file name, alt text/label, site or extension. Several words must all match.
 - **Thumbnails**: images show a thumbnail; videos show the page's poster image, or their first frame. The type badge sits on the thumbnail's corner.
+- **Video cards** wear their site's color: YouTube red, Twitch violet, Kick green and so on (the list is `BRANDS` in `popup.js`). Every other video is amber.
 - **Click a thumbnail** to preview it in a panel above the list: videos play there with sound and controls, images show large. Click again (or ✕) to close. The panel stays put while the list updates, so playback doesn't restart.
 - **▶ Preview** plays a sound right in the popup; press it again (■) to stop.
 - **Copy** (⧉) copies the file's address; **Open** (↗) opens the file in a new tab next to the page, where the browser shows its own player/viewer.
@@ -103,6 +104,23 @@ Double-click **Uninstall SnapBox Helper (Mac)** or **Uninstall SnapBox Helper (W
 The toolbar badge counts sounds on the current tab. Lists reset when the tab goes to a new page.
 
 Brave (and Chrome) only let video play after a click, so previews start on click, not on hover.
+
+## Fonts
+
+The **Fonts** tab lists the page's web fonts, grouped by family (A to Z) and sorted by weight, each with a live sample.
+
+- **Family** downloads every file listed under that family; its checkbox ticks them all. Files are saved as `SnapBox Fonts/Inter/Inter-700-latin.woff2` in your Downloads.
+- Only fonts the page has loaded are listed. **Show all files** adds the others its stylesheets name: other alphabets, weights and formats.
+- **Variable 100–900** is one file that covers all those weights.
+- **Every download asks for the type** (a font, a family, Download all, or Drive):
+  - **TTF** or **OTF**: files you can install on a Mac or Windows PC. WOFF and WOFF2 are converted, in the browser, without SnapBox Helper. The letter shapes stay the same.
+  - **The original web file**, usually WOFF2, which many desktop apps can't open.
+  - Fonts with TrueType outlines can be saved with either ending. Fonts with CFF outlines (true OTF) can't become TTF: the menu leaves TTF out, and in a group download they're saved as OTF.
+- A file may hold only some characters, and converting doesn't add any. When a site splits a family by alphabet, the files can share one internal name, and your computer may treat them as duplicates.
+- **Not listed:** fonts written into the stylesheet itself (`data:`), fonts installed on your computer, and fonts from subscription services such as Adobe Fonts.
+- Check a font's license before using it: many web fonts are licensed only for the site.
+
+SnapBox reads `@font-face` rules on the page. Stylesheets from another site (Google Fonts) can't be read there, so the background worker fetches them, without cookies.
 
 ## Pick from the page (the wand)
 
@@ -133,7 +151,7 @@ This needs the optional [SnapBox Helper](#2-snapbox-helper-optional). Without it
 
 1. Open the video's page, for example a YouTube video.
 2. Open the SnapBox popup. With SnapBox Helper installed, a row for the page appears at the top: first **Looking…** while yt-dlp reads the page (a few seconds), then the video's title, picture, length and a **quality menu** with what the site offers (for YouTube often 2160p down to 144p).
-3. Pick a quality and click **Download**. The progress shows on the button and in the **Helper downloads** panel, and the video is saved in **~/Downloads/SnapBox** as one MP4 with picture and sound.
+3. Pick a quality and click **Download**. The progress shows on the button and in the **Helper downloads** panel, and the video is saved in **~/Movies/SnapBox** (Mac) or **~/Downloads/SnapBox** (Windows, Linux) as one MP4 with picture and sound.
 
 Notes:
 
@@ -152,7 +170,7 @@ With SnapBox Helper, the quality menu on a video row (YouTube and other sites, H
 - **♪ MP3** plays everywhere (best quality, variable bitrate).
 - **♪ M4A** (AAC) is smaller and usually keeps the site's original sound without re-encoding.
 
-Pick one, then click **Download**. The file is saved in **~/Downloads/SnapBox** with the video's name, for example `Big Buck Bunny.mp3`. It works with [✂ Part](#save-only-a-part-of-a-video) too, to keep just a song or a quote. FFmpeg does the conversion; the installer gets it if it's missing.
+Pick one, then click **Download**. The file is saved in the helper's SnapBox folder with the video's name, for example `Big Buck Bunny.mp3`. It works with [✂ Part](#save-only-a-part-of-a-video) too, to keep just a song or a quote. FFmpeg does the conversion; the installer gets it if it's missing.
 
 ## Save only a part of a video
 
@@ -211,7 +229,7 @@ All options: `python3 helper/snapbox_helper.py --help` (`--install`, `--uninstal
 | "yt-dlp is missing", "FFmpeg missing" or "Deno missing" in Settings | Run the installer again: it fetches what's missing. |
 | The installer says it couldn't download something | Check your internet connection (and any proxy or firewall), then run it again. |
 | Mac: "can't be opened" / "Apple could not verify" | System Settings → Privacy & Security → **Open Anyway** (macOS 15+), or right-click → **Open** (macOS 14 and older). |
-| Mac: "Can't write to …/Downloads/SnapBox" | Allow Python in System Settings → Privacy & Security → Files and Folders. |
+| Mac: "Operation not permitted: …/Downloads/SnapBox" | An older helper: run **Install SnapBox Helper (Mac)** again. It now saves to `~/Movies/SnapBox`, which macOS doesn't block. |
 | Windows: "Windows protected your PC" | **More info → Run anyway**. |
 | Windows: "Python was not found" | Install Python 3 (the installer offers it, or <https://www.python.org/downloads/> with **Add python.exe to PATH**), then run the installer again. |
 | Windows: the browser doesn't start it | Run the installer again (it re-registers the helper), then restart the browser. |
@@ -268,7 +286,7 @@ The Google Drive button on each row (or **Drive** in the footer, for the selecte
 - **Choose the folder** with the folder button left of **Drive** in the footer:
   - the main **SnapBox** folder;
   - any folder you made with **New folder** (e.g. "Client A"). New uploads go there until you pick another, and the footer button shows its name;
-  - **Sort by type**: sounds go to **Sounds**, videos to **Videos**, images to **Images**, all inside SnapBox. These folders are made when first needed.
+  - **Sort by type**: sounds go to **Sounds**, videos to **Videos**, images to **Images**, fonts to **Fonts**, all inside SnapBox. These folders are made when first needed.
 
   Folders are made inside your SnapBox folder. SnapBox can't put files in folders you made yourself in Drive, because its permission only covers files and folders it created. Move files afterwards in Drive if you like. If a chosen folder is deleted in Drive, uploads go back to the main folder.
 - Uploads carry on after the popup closes. Files go one at a time, in 4 MB pieces, so a large video never sits in memory whole.
@@ -376,10 +394,13 @@ You may want to add a `LICENSE` file (e.g. MIT) so others know what they're allo
 | `manifest.json` | Permissions: `downloads`, `webRequest`, `storage`, `declarativeNetRequestWithHostAccess`, `offscreen`, `identity` (Google sign-in), `nativeMessaging` (to start SnapBox Helper), access to all sites |
 | `background.js` | Network detection (files, HLS and DASH manifests), per-tab lists, badge, downloads with Referer (or to the helper), memory stats and cleanup |
 | `drive.js` | Google sign-in, Drive folder, upload list (loaded by `background.js`) |
+| `fonts.js` | Reads font families, weights, styles and files out of stylesheets (loaded by `background.js`) |
+| `woff.js` | Converts WOFF and WOFF2 fonts to TTF or OTF (loaded by the offscreen page) |
+| `vendor/brotli/` | Google's Brotli decoder, unmodified (MIT license), for WOFF2 |
 | `shared.js` | Helpers used by the background worker and the offscreen page |
 | `config.js` | The built-in Google client ID (public; empty means each person uses their own Google app) |
 | `options.html/css/js` | Settings page: Google Drive client ID, folder, connect/disconnect; SnapBox Helper status and address |
-| `content.js` | Scans the page for sounds, videos, stream manifests and full-quality images |
+| `content.js` | Scans the page for sounds, videos, stream manifests, full-quality images and web fonts |
 | `popup.html/css/js` | Tabs, search, preview, selection, downloads, Drive buttons, memory bar |
 | `hls.js` | Reads HLS playlists: quality levels, separate sound, encrypted or live, the list of pieces |
 | `dash.js` | Reads DASH manifests: quality levels, separate sound, DRM or live |
@@ -390,7 +411,7 @@ You may want to add a `LICENSE` file (e.g. MIT) so others know what they're allo
 | `.gitattributes` | Keeps Windows line endings in the `.bat` files and Unix ones in the Mac and Python scripts |
 | `offscreen.html/js` | Hidden helper page that fetches a file and holds it until it's saved or previewed, and streams uploads to Drive |
 | `icons/` | Toolbar icons (made from `brand/`) |
-| `brand/` | SnapBox logo and icon sources (SVG) and the logo as PNG |
+| `brand/` | SnapBox icon (full size) and logo, as PNG |
 
 ## Limits
 

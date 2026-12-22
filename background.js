@@ -3,10 +3,11 @@
 //   1. network responses (webRequest) whose type or extension is audio/video,
 //      and stream manifests (HLS .m3u8, DASH .mpd)
 //   2. <audio>/<video>/<a> elements and manifest addresses reported by content.js
+// Web fonts come from both too: see "fonts" below.
 // The list lives in memory and is mirrored to chrome.storage.session so it
 // survives the service worker being suspended.
 
-importScripts('config.js', 'shared.js', 'hls.js', 'dash.js', 'helper.js', 'drive.js');
+importScripts('config.js', 'shared.js', 'fonts.js', 'hls.js', 'dash.js', 'helper.js', 'drive.js');
 
 const AUDIO_EXT = ['mp3', 'm4a', 'aac', 'wav', 'ogg', 'oga', 'opus', 'flac', 'weba'];
 const VIDEO_EXT = ['mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', 'avi'];
@@ -19,6 +20,7 @@ const SEGMENT_EXT = new Set(['ts', 'm4s', 'm3u8', 'mpd', 'm4f', 'cmfv', 'cmfa', 
 const SEGMENT_MIME = new Set(['video/mp2t', 'video/iso.segment', 'audio/iso.segment']);
 
 const MAX_PER_TAB = 300;
+const MAX_FONTS_PER_TAB = 600; // counted apart, so fonts never push out media
 
 /** @type {Record<string, Record<string, object>>} tabId -> url -> item */
 let state = {};
@@ -110,7 +112,7 @@ function addItem(tabId, item) {
     }
     return changed;
   }
-  if (Object.keys(tab).length >= MAX_PER_TAB) return false;
+  if (Object.values(tab).filter((i) => i.kind !== 'font').length >= MAX_PER_TAB) return false;
   tab[item.url] = { ...item, ext: item.ext || extFromUrl(item.url), firstSeen: Date.now() };
   return true;
 }
@@ -130,6 +132,7 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (d.tabId < 0) return;
     delete streamKids[d.tabId];
     delete streamTried[d.tabId];
+    forgetFonts(d.tabId);
     mutate(() => {
       if (state[d.tabId]) {
         delete state[d.tabId];
@@ -149,6 +152,10 @@ chrome.webRequest.onHeadersReceived.addListener(
     const mime = header(d.responseHeaders, 'content-type');
     if (isHls(d.url, mime)) { noteStream(d.tabId, d.url, d.documentUrl || d.initiator || ''); return; }
     if (isDash(d.url, mime)) { noteDash(d.tabId, d.url, d.documentUrl || d.initiator || ''); return; }
+    if (isFontResponse(d.type, d.url, mime)) {
+      noteFontLoaded(d.tabId, d.url, mime, header(d.responseHeaders, 'content-encoding') ? null : sizeFromHeaders(d.responseHeaders), d.documentUrl || d.initiator || '');
+      return;
+    }
     const kind = classify(d.url, mime);
     if (!kind) return;
 
@@ -163,10 +170,123 @@ chrome.webRequest.onHeadersReceived.addListener(
   },
   {
     urls: ['<all_urls>'],
-    types: ['media', 'xmlhttprequest', 'object', 'other', 'main_frame', 'sub_frame'],
+    types: ['media', 'font', 'xmlhttprequest', 'object', 'other', 'main_frame', 'sub_frame'],
   },
   ['responseHeaders']
 );
+
+// ---------- fonts ----------
+// The page's stylesheets say which family, weight and style each font file is;
+// the network says which files the browser really loaded. Stylesheets from
+// another site (Google Fonts) can't be read by the page's scripts, so they're
+// fetched here, without cookies.
+
+const fontSheets = {}; // tabId -> Set of stylesheet URLs read already
+const fontLoads = {}; // tabId -> Set of font URLs the page loaded
+const fontPage = {}; // tabId -> counter, so a slow stylesheet can't land on the next page
+const MAX_SHEETS_PER_TAB = 60;
+const MAX_SHEET_CHARS = 5_000_000;
+
+function forgetFonts(tabId) {
+  delete fontSheets[tabId];
+  delete fontLoads[tabId];
+  fontPage[tabId] = (fontPage[tabId] || 0) + 1;
+}
+
+function isFontResponse(type, url, mime) {
+  if (type === 'main_frame' || type === 'sub_frame') return false;
+  return type === 'font' || FONT_EXT_SET.has(extFromUrl(url)) || !!FONT_MIMES[(mime || '').split(';')[0].trim().toLowerCase()];
+}
+
+/** Adds a font file, or what was just learned about one already listed. */
+function addFont(tabId, { url, ext, face, loaded, size, pageUrl }) {
+  const tab = (state[tabId] ||= {});
+  let item = tab[url];
+  let changed = false;
+  if (!item) {
+    const fonts = Object.values(tab).filter((i) => i.kind === 'font').length;
+    if (fonts >= MAX_FONTS_PER_TAB * (loaded ? 2 : 1)) return false; // loaded ones still fit
+    item = tab[url] = { url, kind: 'font', ext: ext || '', faces: [], loaded: false, size: null, pageUrl: pageUrl || '', firstSeen: Date.now() };
+    changed = true;
+  }
+  if (item.kind !== 'font') return false;
+  if (loaded && !item.loaded) { item.loaded = true; changed = true; }
+  if (size && !item.size) { item.size = size; changed = true; }
+  if (ext && !item.ext) { item.ext = ext; changed = true; }
+  // One file can serve several weights (variable fonts).
+  if (face?.family && item.faces.length < 40 &&
+      !item.faces.some((f) => f.family === face.family && f.weight === face.weight && f.style === face.style && f.subset === face.subset)) {
+    item.faces.push(face);
+    changed = true;
+  }
+  return changed;
+}
+
+function noteFontLoaded(tabId, rawUrl, mime, size, pageUrl) {
+  const url = rawUrl.split('#')[0];
+  if (protectedFont(url)) return;
+  const urlExt = extFromUrl(url);
+  if (urlExt === 'eot' || urlExt === 'svg') return;
+  const ext = FONT_EXT_SET.has(urlExt) ? urlExt : FONT_MIMES[(mime || '').split(';')[0].trim().toLowerCase()] || '';
+  (fontLoads[tabId] ||= new Set()).add(url);
+  mutate(() => commit(tabId, addFont(tabId, { url, ext, loaded: true, size, pageUrl })));
+}
+
+function addFaces(tabId, rawFaces, base, pageUrl) {
+  let changed = false;
+  for (const raw of rawFaces) {
+    const face = fontFace(raw);
+    for (const { url, ext } of fontSources(raw.src, raw.base || base)) {
+      changed = addFont(tabId, { url, ext, face, loaded: !!fontLoads[tabId]?.has(url), pageUrl }) || changed;
+    }
+  }
+  return changed;
+}
+
+/** What a content script found: font faces, stylesheets it couldn't read, loaded files. */
+async function addPageFonts(tabId, msg, pageUrl) {
+  if (msg.fresh) delete fontSheets[tabId]; // Rescan: read them again
+  const strings = (list, max) => (Array.isArray(list) ? list : []).filter((u) => typeof u === 'string' && /^https?:/i.test(u)).slice(0, max);
+  const faces = (Array.isArray(msg.faces) ? msg.faces : []).filter((f) => typeof f?.src === 'string' && typeof f.family === 'string').slice(0, 2000);
+  const loads = (fontLoads[tabId] ||= new Set());
+  const loaded = strings(msg.loaded, 500).map((u) => u.split('#')[0]);
+  for (const u of loaded) if (loads.size < 2000) loads.add(u);
+  await mutate(() => {
+    let changed = addFaces(tabId, faces, pageUrl, pageUrl);
+    for (const url of loaded) {
+      const ext = extFromUrl(url);
+      if (protectedFont(url) || (!FONT_EXT_SET.has(ext) && state[tabId]?.[url]?.kind !== 'font')) continue;
+      changed = addFont(tabId, { url, ext: FONT_EXT_SET.has(ext) ? ext : '', loaded: true, pageUrl }) || changed;
+    }
+    commit(tabId, changed);
+  });
+  for (const url of strings(msg.sheets, MAX_SHEETS_PER_TAB)) readFontSheet(tabId, url, pageUrl, 0);
+}
+
+async function readFontSheet(tabId, rawUrl, pageUrl, depth) {
+  const url = rawUrl.split('#')[0];
+  const read = (fontSheets[tabId] ||= new Set());
+  if (depth > 3 || read.has(url) || read.size >= MAX_SHEETS_PER_TAB || protectedFont(url)) return;
+  read.add(url);
+  const page = fontPage[tabId] || 0;
+  try {
+    const res = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(15_000) });
+    if (!res.ok) return;
+    const css = await res.text();
+    if (css.length > MAX_SHEET_CHARS || (fontPage[tabId] || 0) !== page) return;
+    const { faces, imports } = readStylesheet(css);
+    await mutate(() => {
+      if ((fontPage[tabId] || 0) === page) commit(tabId, addFaces(tabId, faces, res.url || url, pageUrl));
+    });
+    for (const next of imports) {
+      let href;
+      try { href = new URL(next, res.url || url).href; } catch { continue; }
+      if (/^https?:/i.test(href)) readFontSheet(tabId, href, pageUrl, depth + 1);
+    }
+  } catch (e) {
+    console.warn('[SnapBox] stylesheet', url, e);
+  }
+}
 
 // ---------- streams (HLS and DASH) ----------
 // A player that loads a video in pieces first loads its playlist (.m3u8) or
@@ -293,6 +413,7 @@ function findItem(url) {
 chrome.tabs.onRemoved.addListener((tabId) => {
   delete streamKids[tabId];
   delete streamTried[tabId];
+  forgetFonts(tabId);
   mutate(() => {
     if (state[tabId]) { delete state[tabId]; persist(); }
   });
@@ -305,6 +426,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // else (downloads, previews, clean up) is for the extension's own pages.
   if (msg?.type === 'page-media' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
     addPageItems(sender.tab.id, msg.items, sender.url);
+    return false;
+  }
+
+  if (msg?.type === 'page-fonts' && sender.tab?.id >= 0 && sender.id === chrome.runtime.id) {
+    addPageFonts(sender.tab.id, msg, sender.url || '');
     return false;
   }
 
@@ -415,17 +541,21 @@ function handleExtensionMessage(msg, sender, sendResponse) {
     (async () => {
       let started = 0;
       let helper = 0;
+      let otfInstead = 0; // asked for as TTF, but only possible as OTF
       const errors = [];
       for (const item of msg.items || []) {
         try {
-          if ((await downloadWithReferer(item)) === 'helper') helper++;
+          const saved = await downloadWithReferer(item);
+          if (saved === 'helper') helper++;
+          if (item.convert === 'ttf' && saved?.fontExt === 'otf') otfInstead++;
           started++;
         } catch (e) {
           console.warn('[SnapBox]', item.url, e);
-          errors.push(String(e?.message || e));
+          const name = item.kind === 'font' ? `${String(item.filename || '').split('/').pop()}: ` : '';
+          errors.push(name + String(e?.message || e));
         }
       }
-      sendResponse({ started, helper, total: (msg.items || []).length, errors });
+      sendResponse({ started, helper, otfInstead, total: (msg.items || []).length, errors });
     })();
     return true;
   }
@@ -566,14 +696,14 @@ async function downloadDirect({ url, filename }) {
 }
 
 /** Fetch into a blob: URL (held by the offscreen document) with the page as Referer. */
-async function fetchWithReferer(url, pageUrl, { preview = false } = {}) {
+async function fetchWithReferer(url, pageUrl, { preview = false, convert = '' } = {}) {
   const referer = pageUrl ? refererFor(url, pageUrl) : null;
   await ensureOffscreen();
   const ruleId = referer ? await addRefererRule(url, referer) : null;
   let fetched;
   activeFetches++;
   try {
-    fetched = await toOffscreen({ type: 'fetch-blob', url, preview });
+    fetched = await toOffscreen({ type: 'fetch-blob', url, preview, convert });
   } finally {
     activeFetches--;
     if (ruleId) removeRule(ruleId);
@@ -582,7 +712,7 @@ async function fetchWithReferer(url, pageUrl, { preview = false } = {}) {
   return fetched;
 }
 
-async function downloadWithReferer({ url, filename, pageUrl, kind, height, audio }) {
+async function downloadWithReferer({ url, filename, pageUrl, kind, height, audio, convert }) {
   url = url.split('#')[0];
   const listed = findItem(url);
   // Videos and streams go to SnapBox Helper when it runs (saved as one MP4 by
@@ -601,8 +731,11 @@ async function downloadWithReferer({ url, filename, pageUrl, kind, height, audio
   }
   if (listed?.stream === 'hls') return startStreamDownload(listed, filename, pageUrl, height);
   if (kind === 'video') return downloadDirect({ url, filename });
-  const fetched = await fetchWithReferer(url, pageUrl);
-  filename = fixExtension(filename, fetched.mime);
+  const fetched = await fetchWithReferer(url, pageUrl, { convert: kind === 'font' && ['ttf', 'otf'].includes(convert) ? convert : '' });
+  // Servers often mislabel fonts: only trust the label when the address gave no type.
+  if (fetched.fontExt) filename = `${filename.replace(/\.[a-z0-9]{2,5}$/i, '')}.${fetched.fontExt}`; // converted
+  else if (kind === 'font') filename = filename.replace(/\.font$/, `.${FONT_MIMES[(fetched.mime || '').toLowerCase()] || 'font'}`);
+  else filename = fixExtension(filename, fetched.mime);
 
   let downloadId;
   try {
@@ -618,7 +751,7 @@ async function downloadWithReferer({ url, filename, pageUrl, kind, height, audio
     }
   }
   blobForDownload.set(downloadId, fetched.blobUrl);
-  return downloadId;
+  return { downloadId, fontExt: fetched.fontExt };
 }
 
 // A stream is fetched piece by piece, which takes a while: it runs on its own

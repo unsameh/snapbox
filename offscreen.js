@@ -37,7 +37,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'fetch-blob') {
-    fetchBlob(msg.url).then((res) => {
+    fetchBlob(msg.url, { convert: msg.convert }).then((res) => {
       if (res.ok) {
         held.set(res.blobUrl, { size: res.size, preview: !!msg.preview });
         if (msg.preview) {
@@ -102,7 +102,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return false;
 });
 
-async function fetchBlob(url) {
+async function fetchBlob(url, { convert = '' } = {}) {
   const res = await fetch(url, { credentials: 'include', cache: 'no-store' });
   const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (!res.ok) {
@@ -112,8 +112,23 @@ async function fetchBlob(url) {
   if (type === 'text/html') {
     return { ok: false, error: 'The site sent a web page instead of the file' };
   }
+  if (convert) { // a web font, as a 'ttf' or 'otf'
+    const font = await convertFont(await res.arrayBuffer(), convert);
+    if (font.error) return { ok: false, error: font.error };
+    const file = new Blob([font.bytes], { type: `font/${font.ext}` });
+    return { ok: true, blobUrl: URL.createObjectURL(file), mime: file.type, size: file.size, fontExt: font.ext };
+  }
   const blob = await res.blob();
   return { ok: true, blobUrl: URL.createObjectURL(blob), mime: type, size: blob.size };
+}
+
+/** { bytes, ext }, or { error } in words for the popup. */
+async function convertFont(buffer, want) {
+  try {
+    return await fontForComputer(buffer, want);
+  } catch (e) {
+    return { error: `This font couldn't be converted: ${e?.message || e}. Choose the original file instead.` };
+  }
 }
 
 // ---------- streams (HLS) ----------
@@ -232,6 +247,16 @@ async function uploadOne(job, signal) {
   if (!src.ok) throw new Error(`The site refused the file (HTTP ${src.status})`);
   const mime = (src.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (mime === 'text/html') throw new Error('The site sent a web page instead of the file');
+  if (job.convert) {
+    const font = await convertFont(await src.arrayBuffer(), job.convert);
+    if (font.error) throw new Error(font.error);
+    const pieces = async function* () {
+      for (let i = 0; i < font.bytes.length; i += CHUNK) yield font.bytes.subarray(i, i + CHUNK);
+    };
+    return uploadBytes(job, {
+      name: `${job.name.replace(/\.[a-z0-9]{2,5}$/i, '')}.${font.ext}`, mime: `font/${font.ext}`, total: font.bytes.length, source: pieces(),
+    }, signal);
+  }
   const encoded = (src.headers.get('content-encoding') || 'identity') !== 'identity';
   const total = encoded ? null : Number(src.headers.get('content-length')) || null;
   const name = fixExtension(job.name, mime);

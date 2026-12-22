@@ -8,8 +8,8 @@ are viewing. When you press Download, it sends the address here; this program
 runs yt-dlp to save it as one file (MP4 when the codecs allow) and reports the
 progress back to the popup.
 
-    python3 snapbox_helper.py                 # ~/Downloads/SnapBox, port 47823
-    python3 snapbox_helper.py --dir ~/Movies/SnapBox --port 47823
+    python3 snapbox_helper.py                 # ~/Movies/SnapBox on a Mac, else ~/Downloads/SnapBox
+    python3 snapbox_helper.py --dir ~/Videos/SnapBox --port 47823
 
 Safety:
   * It listens on 127.0.0.1 only, and answers only the SnapBox extension. Every
@@ -86,6 +86,37 @@ if os.environ.get('SNAPBOX_HOME'):  # for testing: everything in one throwaway f
     APP_DIR = Path(os.environ['SNAPBOX_HOME'])
     LOG_FILE = APP_DIR / 'helper.log'
 BIN_DIR = APP_DIR / 'bin'
+
+# Where saved files go. On a Mac, Downloads (like Desktop and Documents) is a
+# protected folder: a helper started in the background by the browser can't
+# ask for access, so macOS refuses it silently ("Operation not permitted").
+# Movies isn't protected, so the Mac default is ~/Movies/SnapBox.
+if sys.platform == 'darwin':
+    DEFAULT_SAVE_DIR = Path.home() / 'Movies' / 'SnapBox'
+else:
+    DEFAULT_SAVE_DIR = Path.home() / 'Downloads' / 'SnapBox'
+FALLBACK_SAVE_DIRS = [DEFAULT_SAVE_DIR, Path.home() / 'SnapBox']
+
+
+def folder_problem(folder):
+    """Why files can't be saved in folder (None when they can): it must be creatable, listable and writable."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        next(folder.iterdir(), None)  # macOS privacy blocks listing even when the folder exists
+        probe = folder / '.snapbox-write-test'
+        probe.write_text('ok')
+        probe.unlink()
+        return None
+    except OSError as e:
+        return e
+
+
+def usable_save_dir(preferred):
+    """preferred if it works, else the first fallback folder that does (None if none)."""
+    for folder in [preferred] + [d for d in FALLBACK_SAVE_DIRS if d != preferred]:
+        if folder_problem(folder) is None:
+            return folder
+    return None
 OWN_YTDLP = BIN_DIR / f'yt-dlp{EXE}'
 NATIVE_HOST = 'com.snapbox.helper'
 IDLE_EXIT = 15 * 60  # an auto-started helper quits after this long with nothing to do
@@ -330,6 +361,18 @@ class Jobs:
         self.slots = threading.Semaphore(cfg.parallel)
         self.names = Names(cfg.dir)
 
+    def check_folder(self):
+        """Moves saving to a folder that works when the chosen one is refused (macOS privacy, for one)."""
+        problem = folder_problem(self.cfg.dir)
+        if problem is None:
+            return
+        folder = usable_save_dir(self.cfg.dir)
+        if folder is None:
+            raise Refused(f"Can't save in {self.cfg.dir}: {problem}")
+        log(f'! {self.cfg.dir} refused ({problem}): saving to {folder} instead')
+        self.cfg.dir = folder
+        self.names.folder = folder
+
     # --- public view ---
 
     def public(self, job):
@@ -439,6 +482,7 @@ class Jobs:
                     check_dash(job['url'], headers)
                 if job['_cancel']:
                     raise Stopped()
+                self.check_folder()
                 stem = self.names.reserve(job['title'])
                 tmp = self.cfg.dir / '.snapbox-partial' / job['id']
                 tmp.mkdir(parents=True, exist_ok=True)
@@ -663,12 +707,33 @@ def page_summary(info):
         return {**out, 'ok': False, 'error': 'This video is DRM-protected: it can\'t be saved.'}
     if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming', 'post_live'):
         return {**out, 'ok': False, 'error': 'Live streams can\'t be saved. Try again once it has ended.'}
+    duration = out['duration'] or 0
+
+    def est_size(f):
+        """Bytes: yt-dlp's size, its estimate, or bitrate × duration."""
+        size = f.get('filesize') or f.get('filesize_approx')
+        if not size and f.get('tbr') and duration:
+            size = f['tbr'] * 1000 / 8 * duration
+        return int(size or 0)
+
+    sounds = [f for f in usable if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none')]
+    best_sound = max((est_size(f) for f in sounds), default=0)
+    m4a_sound = max((est_size(f) for f in sounds if f.get('ext') == 'm4a'), default=0) or best_sound
     widths = {}
+    sizes = {}  # height -> estimated bytes of the saved file (picture + sound)
     for f in usable:
         h = f.get('height')
         if isinstance(h, int) and h > 0 and f.get('vcodec') != 'none':
             widths[h] = max(widths.get(h, 0), f.get('width') or 0)
-    out['qualities'] = [{'height': h, 'width': widths[h]} for h in sorted(widths, reverse=True)[:12]]
+            size = est_size(f)
+            if size:
+                if f.get('acodec') in (None, 'none'):
+                    size += m4a_sound  # picture only: the sound is added
+                sizes[h] = max(sizes.get(h, 0), size)
+    out['qualities'] = [{'height': h, 'width': widths[h], 'size': sizes.get(h, 0)}
+                        for h in sorted(widths, reverse=True)[:12]]
+    # Sound only: MP3 is re-encoded at --audio-quality 0 (about 245 kb/s); M4A keeps the original.
+    out['soundSizes'] = {'mp3': int(duration * 245000 / 8) if duration else 0, 'm4a': m4a_sound}
     out['audioOnly'] = not widths and any(f.get('acodec') not in (None, 'none') for f in usable)
     return out
 
@@ -1402,7 +1467,7 @@ def install(extension_ids):
     if not ok:
         sys.exit(f'\n✗ {error}\nLog: {LOG_FILE}')
     h = health(DEFAULT_PORT) or {}
-    print(f'\n✓ SnapBox Helper works. It saves to {h.get("dir", "~/Downloads/SnapBox")}.', flush=True)
+    print(f'\n✓ SnapBox Helper works. It saves to {h.get("dir", DEFAULT_SAVE_DIR)}.', flush=True)
     for p in problems:
         print(f'\n! {p}', flush=True)
     print('\nDone. Reload SnapBox in your browser (or restart the browser). From now on SnapBox starts\n'
@@ -1449,8 +1514,8 @@ def main():
     ap = argparse.ArgumentParser(description='SnapBox Helper: saves videos and streams for the SnapBox extension '
                                              'with yt-dlp and FFmpeg.')
     ap.add_argument('--port', type=int, default=DEFAULT_PORT, help=f'port on 127.0.0.1 (default {DEFAULT_PORT})')
-    ap.add_argument('--dir', default=os.environ.get('SNAPBOX_DIR') or str(Path.home() / 'Downloads' / 'SnapBox'),
-                    help='folder for saved files (default ~/Downloads/SnapBox)')
+    ap.add_argument('--dir', default=os.environ.get('SNAPBOX_DIR') or str(DEFAULT_SAVE_DIR),
+                    help=f'folder for saved files (default {DEFAULT_SAVE_DIR})')
     ap.add_argument('--extension-id', action='append', default=[],
                     help='ID of a SnapBox copy allowed to use the helper (repeatable; default: the official ID)')
     ap.add_argument('--parallel', type=int, default=2, help='downloads at the same time (default 2)')
@@ -1479,15 +1544,13 @@ def main():
     cfg.parallel = max(1, min(cfg.parallel, 6))
 
     cfg.dir = Path(os.path.expanduser(cfg.dir)).resolve()
-    try:
-        cfg.dir.mkdir(parents=True, exist_ok=True)
-        probe = cfg.dir / '.snapbox-write-test'
-        probe.write_text('ok')
-        probe.unlink()
-    except OSError as e:
-        sys.exit(f'Can\'t write to {cfg.dir}: {e}\n'
-                 'On macOS, allow it in System Settings → Privacy & Security → Files and Folders, '
-                 'or choose another folder with --dir.')
+    problem = folder_problem(cfg.dir)
+    if problem is not None:
+        folder = usable_save_dir(cfg.dir)
+        if folder is None:
+            sys.exit(f'Can\'t write to {cfg.dir}: {problem}\nChoose another folder with --dir.')
+        print(f'! Can\'t save in {cfg.dir} ({problem}): saving to {folder} instead.', flush=True)
+        cfg.dir = folder
     shutil.rmtree(cfg.dir / '.snapbox-partial', ignore_errors=True)  # left by a crash
 
     cfg.ytdlp = find_ytdlp(cfg.ytdlp)

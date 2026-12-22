@@ -18,6 +18,7 @@ const EMPTY = {
   audio: ['No sounds found yet.', 'Press play on the page, then come back — files are picked up as the browser loads them.'],
   video: ['No videos found yet.', 'Start the video on the page, then come back.'],
   image: ['No images found.', 'Scroll the page so its images load, then press Rescan.'],
+  font: ['No web fonts found.', 'This page may use only fonts installed on your computer. If it was open before SnapBox was installed or updated, reload it.'],
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -29,9 +30,11 @@ let tabId = null;
 let tabUrl = '';
 let tabIndex = 0;
 let items = [];
-let filter = 'all'; // which tab: all | audio | video | image
+let filter = 'all'; // which tab: all | audio | video | image | font
+let allFonts = false; // Fonts tab: also list files the page hasn't loaded
 
-const inTab = (it) => filter === 'all' || it.kind === filter;
+// Fonts have their own tab only: "Download all" on All is for media.
+const inTab = (it) => (filter === 'all' ? it.kind !== 'font' : it.kind === filter) && (it.kind !== 'font' || allFonts || it.loaded);
 let hideSmall = false;
 let query = '';
 const selectedTags = new Set(); // file-type chips that are on (none on = all types)
@@ -39,7 +42,7 @@ let streamInfo = { streamed: 0, host: '' }; // from the page: players fed in pie
 const selected = new Set(); // URLs ticked for "Download selected"
 const uploads = new Map(); // url -> latest Google Drive upload for it
 let driveDest = { mainName: 'SnapBox', target: { mode: 'main' }, folders: [] }; // where uploads go
-const driveButtons = new Map(); // url -> its row's Drive button (current render)
+const driveButtons = new Map(); // url -> its row (current render), for its Drive status
 let helper = { online: false }; // SnapBox Helper (yt-dlp on this computer): its status
 let helperJobList = []; // the helper's downloads, newest first
 const helperJobs = new Map(); // source url -> its latest helper download
@@ -78,6 +81,7 @@ function extFor(item) {
 }
 
 function fileNameFor(item, index) {
+  if (item.kind === 'font') return fontFileName(item);
   // A stream's playlist is called "master.m3u8" or similar: name it after the page.
   // SnapBox Helper saves streams as MP4; the browser joins HLS as .ts or .mp4.
   if (item.stream) return `${sanitize(item.label || '').slice(0, 80) || `video-${index + 1}`}.${viaHelper(item) ? 'mp4' : item.hls?.format?.ext || 'mp4'}`;
@@ -126,7 +130,7 @@ function pool() {
 
 function matchesSearch(it) {
   if (!query) return true;
-  const haystack = [fileNameFor(it, 0), it.label, hostOf(it.url), it.ext].join(' ').toLowerCase();
+  const haystack = [fileNameFor(it, 0), it.kind === 'font' ? it.faces.map((f) => f.family).join(' ') : it.label, hostOf(it.url), it.ext].join(' ').toLowerCase();
   return query.split(/\s+/).every((word) => haystack.includes(word));
 }
 
@@ -137,22 +141,257 @@ function typeTag(item) {
 }
 
 function visibleItems() {
-  return pool().filter((it) =>
+  const shown = pool().filter((it) =>
     matchesSearch(it) &&
     (!selectedTags.size || selectedTags.has(typeTag(it))) &&
     inTab(it) &&
-    !(hideSmall && it.size && it.size < SMALL_BYTES)
+    !(hideSmall && it.kind !== 'font' && it.size && it.size < SMALL_BYTES)
   );
+  return filter === 'font' ? shown.sort(byFamily) : shown;
 }
 
-async function download(item, index) {
-  return downloadMany([[item, index]]);
+// ---------- fonts ----------
+
+const WEIGHTS = { 100: 'Thin', 200: 'Extra Light', 300: 'Light', 400: 'Regular', 500: 'Medium', 600: 'Semi Bold', 700: 'Bold', 800: 'Extra Bold', 900: 'Black' };
+const NO_FAMILY = 'Unnamed fonts';
+const familyOf = (item) => item.faces?.[0]?.family || NO_FAMILY;
+
+/** A font file's lightest and heaviest weight, style and alphabet. Variable fonts cover several weights. */
+function fontInfo(item) {
+  const faces = item.faces || [];
+  const weights = faces.flatMap((f) => f.weight.split(' ').map(Number));
+  const subsets = [...new Set(faces.map((f) => f.subset).filter(Boolean))];
+  return {
+    known: faces.length > 0,
+    min: weights.length ? Math.min(...weights) : 400,
+    max: weights.length ? Math.max(...weights) : 400,
+    style: faces[0]?.style || 'normal',
+    subset: subsets.length === 1 ? subsets[0] : '',
+  };
+}
+
+function urlFileName(url) {
+  let name = '';
+  try { name = decodeURIComponent(new URL(url).pathname.split('/').pop() || ''); } catch {}
+  return sanitize(name).replace(/\.(woff2?|ttf|otf|ttc)$/i, '');
+}
+
+/** "Bold Italic 700", "Variable 100–900"; the file's own name when no stylesheet describes it. */
+function fontStyleName(item) {
+  const f = fontInfo(item);
+  if (!f.known) return urlFileName(item.url) || 'Font';
+  const slant = f.style === 'normal' ? '' : f.style === 'italic' ? 'Italic' : 'Oblique';
+  if (f.min !== f.max) return ['Variable', slant, `${f.min}–${f.max}`].filter(Boolean).join(' ');
+  return [WEIGHTS[f.min] || 'Weight', slant, f.min].filter(Boolean).join(' ');
+}
+
+/** "SnapBox Fonts/Inter/Inter-700-italic-latin.woff2": Chrome makes the folders in Downloads. */
+function fontFileName(item) {
+  const f = fontInfo(item);
+  const family = sanitize(familyOf(item)).slice(0, 80) || NO_FAMILY;
+  const parts = f.known
+    ? [family, f.min === f.max ? f.min : `variable-${f.min}-${f.max}`, f.style === 'normal' ? '' : f.style, f.subset.replace(/ /g, '-')]
+    : [urlFileName(item.url) || 'font'];
+  return `SnapBox Fonts/${family}/${parts.filter(Boolean).join('-')}.${item.ext || 'font'}`;
+}
+
+function byFamily(a, b) {
+  const fa = familyOf(a), fb = familyOf(b);
+  const x = fontInfo(a), y = fontInfo(b);
+  return (fa === NO_FAMILY) - (fb === NO_FAMILY) || fa.localeCompare(fb, undefined, { sensitivity: 'base', numeric: true }) || fa.localeCompare(fb) ||
+    x.min - y.min || x.max - y.max || (x.style !== 'normal') - (y.style !== 'normal') ||
+    (y.subset === 'latin') - (x.subset === 'latin') || x.subset.localeCompare(y.subset) ||
+    typeTag(a).localeCompare(typeTag(b)) || a.url.localeCompare(b.url);
+}
+
+/** The page is sent as Referer only for the site's own fonts, never to get past another host's check. */
+function fontReferer(item) {
+  try {
+    const page = item.pageUrl || tabUrl;
+    return new URL(page).origin === new URL(item.url).origin ? page : '';
+  } catch { return ''; }
+}
+
+const convertFor = (item, format) => (item.kind === 'font' && ['ttf', 'otf'].includes(format) ? { convert: format } : {});
+
+// ---------- which font type? ----------
+// Every font download asks first: TTF, OTF, or the site's own file.
+
+let closeFontMenu = null;
+
+/** Opens the menu at a button. Resolves to 'ttf', 'otf', 'original', or null when it's closed. */
+async function askFontType(btn, files) {
+  if (closeFontMenu?.(btn)) return null; // a second click on the same button closes it
+  const r = btn.getBoundingClientRect(); // now: the list may redraw while a font loads
+  const exts = [...new Set(files.map((f) => f.ext || ''))];
+  // Letters drawn the OTF way (CFF) can't go in a TTF: don't offer it. The sample already loaded the file.
+  const known = files.length === 1 ? await Promise.race([loadFontPreview(files[0]), new Promise((ok) => setTimeout(ok, 100))]) : null;
+  const cff = files.length === 1 && (files[0].ext === 'otf' || !!known?.cff);
+  closeFontMenu?.(null); // one that opened meanwhile
+  const choices = [];
+  if (!cff) choices.push(['ttf', 'TTF']);
+  choices.push(['otf', 'OTF']);
+  if (exts.length !== 1 || !['ttf', 'otf'].includes(exts[0])) {
+    choices.push(['original', exts.length === 1 && exts[0] ? exts[0].toUpperCase() : 'Original', files.length > 1 ? 'Original web files' : 'Original web file']);
+  }
+  if (choices.length === 1) return choices[0][0]; // already an OTF: nothing to choose
+
+  return new Promise((resolve) => {
+    const menu = document.createElement('div');
+    menu.className = 'font-menu';
+    menu.setAttribute('role', 'menu');
+    const head = document.createElement('p');
+    head.textContent = files.length > 1 ? `Save ${files.length} fonts as` : 'Save as';
+    menu.append(head);
+    const finish = (value) => {
+      closeFontMenu = null;
+      menu.remove();
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('keydown', onKey, true);
+      $('main').removeEventListener('scroll', dismiss);
+      resolve(value);
+    };
+    const dismiss = () => finish(null);
+    const outside = (e) => { if (!menu.contains(e.target) && !btn.contains(e.target)) dismiss(); };
+    const onKey = (e) => {
+      const all = [...menu.querySelectorAll('button')];
+      const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+      if (e.key === 'Escape') { dismiss(); btn.focus(); } else if (step) {
+        all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus();
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    for (const [value, label, note = 'Mac and Windows'] of choices) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.dataset.type = value;
+      const small = document.createElement('span');
+      small.textContent = note;
+      b.append(label, small);
+      b.addEventListener('click', () => finish(value));
+      menu.append(b);
+    }
+    document.body.append(menu);
+    // Below the button, or above it when there's no room.
+    const h = menu.offsetHeight;
+    const top = r.bottom + 5 + h <= innerHeight - 4 ? r.bottom + 5 : Math.max(4, r.top - h - 5);
+    const left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8));
+    Object.assign(menu.style, { top: `${top}px`, left: `${left}px` });
+    closeFontMenu = (other) => { dismiss(); return other === btn; };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('keydown', onKey, true);
+    $('main').addEventListener('scroll', dismiss);
+    menu.querySelector('button').focus({ preventScroll: true });
+  });
+}
+
+const refererPage = (item) => (item.kind === 'font' ? fontReferer(item) : item.pageUrl || tabUrl);
+
+const SAMPLES = {
+  cyrillic: 'Съешь ещё этих мягких булок', 'cyrillic-ext': 'Ѣ Ѳ Ѵ Ҕ Ҟ Ӂ', greek: 'Ξεσκεπάζω την ψυχοφθόρα', 'greek-ext': 'ἀ ἐ ἠ ἰ ὀ ὐ ὠ',
+  vietnamese: 'Ạ Ả Ấ Ầ Ẩ Ẫ Ậ Ắ Ặ', 'latin-ext': 'Ā Ă Ą Ć Č Ď Ę Ğ Ł Ő Ş Ž', arabic: 'نص حكيم له سر قاطع', hebrew: 'דג סקרן שט בים',
+  devanagari: 'ऋषियों को सताने वाले', thai: 'เป็นมนุษย์สุดประเสริฐ', korean: '다람쥐 헌 쳇바퀴에', japanese: 'いろはにほへと ちりぬるを',
+};
+const sampleFor = (item) => SAMPLES[fontInfo(item).subset] || 'The quick brown fox jumps 0123';
+
+// Each file is loaded under its own private name, once, when its row scrolls into view.
+const fontPreviews = new Map(); // url -> Promise<{ name, size, cff } | null>
+
+function loadFontPreview(item) {
+  if (!fontPreviews.has(item.url)) {
+    const name = `snapbox-preview-${fontPreviews.size}`;
+    fontPreviews.set(item.url, (async () => {
+      const res = await fetch(item.url, { credentials: 'omit' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const bytes = await res.arrayBuffer();
+      const magic = (at) => String.fromCharCode(...new Uint8Array(bytes.slice(at, at + 4)));
+      const cff = (magic(0).startsWith('wOF') ? magic(4) : magic(0)) === 'OTTO'; // how its letters are drawn
+      const { min, max } = fontInfo(item);
+      try {
+        const face = new FontFace(name, bytes, { weight: min === max ? String(min) : `${min} ${max}` });
+        await face.load();
+        document.fonts.add(face);
+      } catch { return { name: '', size: bytes.byteLength, cff }; } // can't be shown, but can be saved
+      return { name, size: bytes.byteLength, cff };
+    })().catch((e) => { console.warn('SnapBox: no preview for', item.url, e); return null; }));
+  }
+  return fontPreviews.get(item.url);
+}
+
+const lazyFonts = new IntersectionObserver((entries) => {
+  for (const { isIntersecting, target } of entries) {
+    if (!isIntersecting) continue;
+    lazyFonts.unobserve(target);
+    target.showFont();
+  }
+}, { root: $('main'), rootMargin: '120px' });
+
+function setupFontRow(row, item) {
+  row.classList.add('font-row');
+  row.querySelector('.name').textContent = fontStyleName(item);
+  const sample = document.createElement('div');
+  sample.className = 'font-sample';
+  sample.textContent = sampleFor(item);
+  row.querySelector('.name-row').after(sample);
+  const { min, max, subset } = fontInfo(item);
+  const meta = () => {
+    row.querySelector('.meta').textContent = [subset, formatSize(item.size), hostOf(item.url), item.loaded ? '' : 'not loaded by the page'].filter(Boolean).join(' · ');
+  };
+  meta();
+  row.showFont = async () => {
+    const got = await loadFontPreview(item);
+    if (got && !item.size) { item.size = got.size; meta(); }
+    if (!got?.name) { sample.classList.add('none'); sample.textContent = 'No preview'; return; }
+    sample.style.fontFamily = `"${got.name}", system-ui`;
+    sample.style.fontWeight = min <= 400 && max >= 400 ? 400 : min;
+    sample.classList.add('ready');
+  };
+  if (fontPreviews.has(item.url)) row.showFont(); else lazyFonts.observe(row);
+}
+
+function familyHeader(family, files) {
+  const head = $('#familyRow').content.firstElementChild.cloneNode(true);
+  head.querySelector('.family-name').textContent = family;
+  const pick = head.querySelector('.family-pick');
+  const on = files.filter((f) => selected.has(f.url)).length;
+  pick.checked = on === files.length;
+  pick.indeterminate = on > 0 && on < files.length;
+  pick.setAttribute('aria-label', `Select all of ${family}`);
+  pick.addEventListener('change', () => {
+    for (const f of files) if (pick.checked) selected.add(f.url); else selected.delete(f.url);
+    render();
+  });
+  const btn = head.querySelector('.family-dl');
+  head.querySelector('.family-count').textContent = `${files.length} ${files.length === 1 ? 'file' : 'files'}`;
+  btn.title = `Download ${files.length === 1 ? 'the 1 file' : `all ${files.length} files`} listed under ${family}`;
+  btn.addEventListener('click', async () => {
+    const label = btn.querySelector('.lbl');
+    const format = await askFontType(btn, files);
+    if (!format) return;
+    btn.disabled = true;
+    label.textContent = 'Saving…';
+    try {
+      const { started } = await downloadMany(files.map((f, i) => [f, i]), format);
+      label.textContent = started === files.length ? 'Started' : `${started} of ${files.length}`;
+    } catch (err) {
+      label.textContent = 'Failed';
+      btn.title = err.message;
+    }
+    setTimeout(() => { btn.disabled = false; label.textContent = 'Family'; }, 1800);
+  });
+  return head;
+}
+
+async function download(item, index, format) {
+  return downloadMany([[item, index]], format);
 }
 
 // The background worker does the downloading: it adds the page as Referer
 // (sites with hotlink protection refuse the file without it), and it keeps
 // running after this popup closes.
-async function downloadMany(all) {
+async function downloadMany(all, format = 'original') {
   // The page itself (YouTube…) can only be saved by SnapBox Helper.
   const pages = all.filter(([item]) => item.stream === 'page' && !item.pending && !item.error);
   const pairs = all.filter(([item]) => item.stream !== 'page');
@@ -168,12 +407,21 @@ async function downloadMany(all) {
   const items = pairs.map(([item, index]) => ({
     url: item.url,
     filename: fileNameFor(item, index),
-    pageUrl: item.pageUrl || tabUrl,
+    pageUrl: refererPage(item),
     kind: item.kind,
+    ...convertFor(item, format),
     ...choiceFor(item),
   }));
   const res = await chrome.runtime.sendMessage({ type: 'download', items });
   if (res?.helper) pollHelperSoon();
+  // Say it when a font wasn't saved, or not as asked: a tooltip is easy to miss.
+  const failed = items.some((i) => i.kind === 'font') ? res?.errors || [] : [];
+  const n = res?.otfInstead || 0;
+  const notes = [
+    failed.length > 1 ? `${failed.length} fonts weren't saved. ${failed[0]}` : failed[0],
+    n && `${n === 1 ? '1 font was' : `${n} fonts were`} saved as OTF: ${n === 1 ? 'its' : 'their'} letters can't be stored in a TTF.`,
+  ].filter(Boolean);
+  if (notes.length) flashTitle(null, notes.join(' '), 8000);
   if ((!res || res.started === 0) && !sent) throw new Error(pageError || res?.errors?.[0] || 'Download could not start');
   return { ...res, started: (res?.started || 0) + sent };
 }
@@ -255,27 +503,51 @@ function jobLine(j) {
 }
 
 /** A Download button, from the file's helper download or stream join (if any). */
+/** The row's Download button is an icon: a download arrow, a percentage while busy
+ *  (hover: stop), a spinner while waiting, a folder once SnapBox Helper saved it. */
+function dlFace(btn, icon = 'download', text = '') {
+  btn.querySelector('.dl-ico use').setAttribute('href', `#i-${icon}`);
+  btn.querySelector('.dl-text').textContent = text;
+  btn.classList.toggle('has-text', !!text);
+  btn.classList.toggle('spin', icon === 'spin');
+}
+
+/** A brief result on a Download button: a tick (ok) or an alert (bad). */
+function dlFlash(btn, ok, title, ms = 1400) {
+  if (title) btn.title = title;
+  dlFace(btn, ok ? 'check' : 'alert');
+  btn.classList.add(ok ? 'ok' : 'bad');
+  clearTimeout(btn._flash);
+  btn._flash = setTimeout(() => {
+    btn.classList.remove('ok', 'bad');
+    const row = [...dlButtons.values()].find((r) => r.btn === btn);
+    if (row && btn.isConnected) showDownload(btn, row.item); else dlFace(btn);
+  }, ms);
+}
+
 function showDownload(btn, item) {
-  if (!btn) return;
   const job = helperJobs.get(item.url);
-  btn.classList.remove('stopping', 'saved');
+  btn.classList.remove('stopping', 'saved', 'ok', 'bad');
   btn.style.removeProperty('--p');
   btn.disabled = false;
   if (helperActive(job)) {
     btn.classList.add('stopping');
-    btn.textContent = job.state === 'queued' ? 'Waiting · Stop' : job.state === 'processing' ? `${job.audio ? 'Sound' : 'MP4'}… · Stop`
-      : job.clip && !job.percent ? 'Cutting… · Stop' : `${jobPercent(job)}% · Stop`;
+    const counting = job.state === 'downloading' && !(job.clip && !job.percent);
+    if (counting) {
+      dlFace(btn, 'download', `${jobPercent(job)}%`);
+      btn.style.setProperty('--p', `${jobPercent(job)}%`);
+    } else dlFace(btn, 'spin');
     btn.title = `SnapBox Helper: ${jobLine(job)}. Click to stop.`;
     return;
   }
   if (job?.state === 'done') {
     btn.classList.add('saved');
-    btn.textContent = 'Show';
+    dlFace(btn, 'folder');
     btn.title = `Saved as ${job.filename}. Click to show it${helper.platform === 'darwin' ? ' in Finder' : helper.platform?.startsWith('win') ? ' in File Explorer' : ''}.`;
     return;
   }
   if (item.stream === 'page' && (item.pending || item.error || !helper.online)) {
-    btn.textContent = item.pending ? 'Looking…' : 'Download';
+    dlFace(btn, item.pending ? 'spin' : 'download');
     btn.disabled = true;
     btn.title = item.pending ? 'yt-dlp is reading this page…' : item.error || HELPER_NEEDED;
     return;
@@ -284,18 +556,20 @@ function showDownload(btn, item) {
     showStream(btn, streams.get(item.url));
     return;
   }
-  btn.textContent = 'Download';
+  dlFace(btn);
   if (item.stream === 'dash' && !helper.online) {
     btn.disabled = true;
     btn.title = `DASH streams are saved by SnapBox Helper (yt-dlp and FFmpeg on your computer). ${helper.error || 'See Settings → SnapBox Helper.'}`;
   } else if (job?.state === 'failed') {
     btn.title = `SnapBox Helper couldn't save it: ${job.error || 'unknown error'}. Click to try again.`;
   } else if (item.stream === 'page') {
-    btn.title = `Save this ${item.page?.site || ''} video with SnapBox Helper (yt-dlp), at the quality you picked`;
+    const sound = choiceFor(item).audio;
+    btn.title = sound ? `Download the sound only, as ${sound.toUpperCase()} (SnapBox Helper)`
+      : `Download this ${item.page?.site || ''} video with SnapBox Helper (yt-dlp), at the quality you picked`;
   } else if (viaHelper(item)) {
-    btn.title = 'Save with SnapBox Helper (yt-dlp): one MP4 file when the codecs allow';
+    btn.title = 'Download with SnapBox Helper (yt-dlp): one MP4 file when the codecs allow';
   } else {
-    btn.title = item.stream === 'hls' ? 'Join the stream\'s pieces into one file, in the browser' : '';
+    btn.title = item.stream === 'hls' ? 'Download: join the stream\'s pieces into one file, in the browser' : 'Download';
   }
 }
 
@@ -313,8 +587,7 @@ function setHelperJobs(list) {
     const was = before.get(url);
     const now = helperJobs.get(url)?.state;
     if (['queued', 'downloading', 'processing'].includes(was) && now !== was && !helperActive(helperJobs.get(url))) {
-      btn.textContent = now === 'done' ? 'Saved' : now === 'stopped' ? 'Stopped' : 'Failed';
-      setTimeout(() => { if (btn.isConnected) showDownload(btn, item); }, 2000);
+      dlFlash(btn, now === 'done', now === 'done' ? 'Saved' : now === 'stopped' ? 'Stopped' : 'Failed', 2000);
     }
   }
   renderJobs();
@@ -499,6 +772,32 @@ function setupClip(row, item, index) {
 
 const HELPER_NEEDED = 'Saving videos from this site needs SnapBox Helper: see Settings → SnapBox Helper.';
 // Sites worth a "Looking…" row while yt-dlp reads the page (it can take a few seconds).
+// ---------- video card colors ----------
+// The page's own video wears its site's color; every other video is amber.
+// [name, addresses, color, text on that color]
+const BRANDS = [
+  ['YouTube', /(^|\.)(youtube(-nocookie)?\.com|youtu\.be)$/, '#ff2d2d', '#fff'],
+  ['Twitch', /(^|\.)twitch\.tv$/, '#9146ff', '#fff'],
+  ['Kick', /(^|\.)kick\.com$/, '#53fc18', '#062400'],
+  ['TikTok', /(^|\.)tiktok\.com$/, '#25f4ee', '#002b2a'],
+  ['Vimeo', /(^|\.)vimeo\.com$/, '#1ab7ea', '#00222e'],
+  ['Facebook', /(^|\.)(facebook\.com|fb\.watch)$/, '#0866ff', '#fff'],
+  ['Instagram', /(^|\.)instagram\.com$/, '#e1306c', '#fff'],
+  ['Dailymotion', /(^|\.)(dailymotion\.com|dai\.ly)$/, '#3d7bff', '#fff'],
+  ['Bilibili', /(^|\.)(bilibili\.com|b23\.tv)$/, '#00aeec', '#00202c'],
+  ['Reddit', /(^|\.)(reddit\.com|redd\.it)$/, '#ff4500', '#fff'],
+  ['SoundCloud', /(^|\.)soundcloud\.com$/, '#ff5500', '#fff'],
+  ['TED', /(^|\.)ted\.com$/, '#eb0028', '#fff'],
+  ['X', /(^|\.)(x|twitter)\.com$/, '#d6d9db', '#111'],
+];
+const OTHER_VIDEO = ['', null, '#ff9f1c', '#2b1700'];
+
+function brandOf(item) {
+  if (item.stream !== 'page') return OTHER_VIDEO;
+  const host = hostOf(item.url);
+  return BRANDS.find(([, re]) => re.test(host)) || OTHER_VIDEO;
+}
+
 const LIKELY_VIDEO_PAGE = [
   /(^|\.)youtube\.com$/, /(^|\.)youtu\.be$/, /(^|\.)vimeo\.com$/, /(^|\.)dailymotion\.com$/, /(^|\.)twitch\.tv$/,
   /(^|\.)tiktok\.com$/, /(^|\.)x\.com$/, /(^|\.)twitter\.com$/, /(^|\.)instagram\.com$/, /(^|\.)facebook\.com$/,
@@ -528,7 +827,7 @@ async function lookUpPage() {
   if (url !== tabUrl) return;
   pageItem = r?.supported ? {
     ...base,
-    ext: String(r.site || 'page').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'page',
+    ext: String(brandOf(base)[0] || r.site || 'page').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'page',
     label: r.title || 'This page',
     poster: r.thumbnail || '',
     page: r,
@@ -540,8 +839,17 @@ async function lookUpPage() {
 
 // Your choice applies to Download (in the browser or with the helper).
 
-function qualityLabel(q) {
-  return q.height ? `${q.height}p` : `${Math.round(q.bandwidth / 1000)} kb/s`;
+/** Estimated file size of a quality: SnapBox Helper's figure (YouTube & co.), else bitrate × length. */
+function qualitySize(q, item) {
+  if (q.size) return q.size;
+  const duration = streamPlan(item)?.duration || 0;
+  return q.bandwidth && duration ? (q.bandwidth / 8) * duration : 0;
+}
+
+function qualityLabel(q, item) {
+  const name = q.height ? `${q.height}p` : `${Math.round(q.bandwidth / 1000)} kb/s`;
+  const size = item ? qualitySize(q, item) : 0;
+  return size ? `${name} · ~${formatSize(size)}` : name;
 }
 
 function qualityDetail(q) {
@@ -561,7 +869,7 @@ function setupQuality(select, item) {
   if (qs.length < 2 && !sound) return false;
   select.hidden = false;
   const heights = qs.map((q, i) => {
-    const o = new Option(qualityLabel(q), String(q.height));
+    const o = new Option(qualityLabel(q, item), String(q.height));
     o.title = `${qualityDetail(q)}${i === 0 ? ' (best)' : ''}`;
     return o;
   });
@@ -570,7 +878,11 @@ function setupQuality(select, item) {
   if (sound) {
     const group = document.createElement('optgroup');
     group.label = 'Sound only';
-    for (const [fmt, title] of Object.entries(SOUND)) group.append(Object.assign(new Option(`♪ ${fmt.toUpperCase()}`, fmt), { title }));
+    const soundSizes = streamPlan(item)?.soundSizes || {};
+    for (const [fmt, title] of Object.entries(SOUND)) {
+      const size = soundSizes[fmt];
+      group.append(Object.assign(new Option(`♪ ${fmt.toUpperCase()}${size ? ` · ~${formatSize(size)}` : ''}`, fmt), { title }));
+    }
     options.push(group);
   }
   select.replaceChildren(...options);
@@ -599,16 +911,86 @@ function setupQuality(select, item) {
   return qs.length >= 1;
 }
 
+/** The MP3 chip next to the quality menu: one click for the sound only (M4A stays in the menu). */
+function setupSound(row, item) {
+  const btn = row.querySelector('.mp3-toggle');
+  btn.hidden = !canSound(item);
+  if (btn.hidden) return;
+  const select = row.querySelector('.quality');
+  const sync = () => {
+    const a = choiceFor(item).audio;
+    btn.classList.toggle('on', !!a);
+    btn.lastChild.textContent = a ? a.toUpperCase() : 'MP3';
+    btn.title = a ? `Saving the sound only, as ${a.toUpperCase()}. Click to save the video instead.` : 'Save the sound only, as an MP3';
+    select.classList.toggle('dim', !!a);
+  };
+  sync();
+  select.addEventListener('change', sync);
+  btn.addEventListener('click', () => {
+    if (choiceFor(item).audio) qualityChoice.delete(item.url); else qualityChoice.set(item.url, 'mp3');
+    chrome.storage.session.set({ qualities: Object.fromEntries(qualityChoice) }).catch(() => {});
+    render();
+  });
+}
+
+// ---------- copy ----------
+// Images go on the clipboard as pictures (PNG, the one image type the clipboard
+// takes), so they paste straight into chats, docs and design tools. Anything
+// else, or an image the site won't hand over, copies its link.
+
+const copyable = (item) => item.kind === 'image' && !item.stream && !/^blob:/i.test(item.url);
+
+async function imageAsPng(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  let blob = await res.blob();
+  if (blob.type === 'image/png') return blob;
+  if (/svg/i.test(blob.type) || /\.svg(\?|#|$)/i.test(url)) blob = new Blob([blob], { type: 'image/svg+xml' });
+  const src = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth || 512;
+    canvas.height = img.naturalHeight || 512;
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise((ok, fail) => canvas.toBlob((b) => (b ? ok(b) : fail(new Error('Could not convert the image'))), 'image/png'));
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+}
+
+async function copyItem(item, btn) {
+  if (copyable(item)) {
+    try {
+      // The PNG is made after the click; the clipboard accepts it as a promise.
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': imageAsPng(item.url) })]);
+      iconDone(btn, 'Image copied: paste it anywhere');
+      return;
+    } catch (err) {
+      console.warn('SnapBox: copying the image failed, copying its link', err);
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(item.url);
+    iconDone(btn, copyable(item) ? "This site won't share the picture, so its link was copied" : 'Link copied');
+  } catch (err) {
+    btn.title = `Couldn't copy: ${err.message}`;
+  }
+}
+
 // ---------- Google Drive ----------
 // The background worker signs in and the offscreen page uploads, so uploads go
 // on after this popup closes (Google's sign-in window closes it, for one).
 
-async function driveMany(pairs) {
+async function driveMany(pairs, format = 'original') {
   const items = pairs.map(([item, index]) => ({
     url: item.url,
-    filename: fileNameFor(item, index),
-    pageUrl: item.pageUrl || tabUrl,
+    filename: fileNameFor(item, index).split('/').pop(), // Drive has its own folders
+    pageUrl: refererPage(item),
     kind: item.kind, // for "Sort by type"
+    ...convertFor(item, format),
   }));
   const res = await chrome.runtime.sendMessage({ type: 'drive-upload', items });
   if (res?.code === 'not-set-up') {
@@ -621,26 +1003,36 @@ async function driveMany(pairs) {
 
 const isActive = (u) => u && (u.state === 'waiting' || u.state === 'uploading');
 
-function showUpload(btn, u) {
-  btn.classList.remove('busy', 'done', 'failed');
-  btn.style.removeProperty('--p');
-  const text = btn.querySelector('.drive-text');
+/** A row's Google Drive status: a chip under the name (and a thin bar while uploading).
+ *  Uploads start from the footer's Drive button, for the ticked rows. */
+function showUpload(row, u) {
+  const chip = row.querySelector('.up-chip');
+  const bar = row.querySelector('.up-bar');
+  chip.classList.remove('busy', 'done', 'failed');
+  bar.classList.remove('waiting');
+  bar.hidden = !isActive(u);
+  chip.hidden = !u || u.state === 'stopped';
+  if (!u) return;
+  const drive = '<img src="icons/google-drive.png" width="11" height="11" alt="">';
   if (isActive(u)) {
-    btn.classList.add('busy');
+    chip.classList.add('busy');
     const pct = u.total ? Math.min(99, Math.floor((u.sent / u.total) * 100)) : null;
-    text.textContent = u.state === 'waiting' ? '…' : pct != null ? `${pct}%` : formatSize(u.sent) || '…';
-    if (pct != null) btn.style.setProperty('--p', `${pct}%`);
-    btn.title = u.state === 'waiting'
-      ? 'Waiting to upload… Click to stop.'
+    chip.innerHTML = `${drive}<span>${u.state === 'waiting' ? 'Waiting' : pct != null ? `${pct}%` : formatSize(u.sent) || '…'}</span>`;
+    bar.classList.toggle('waiting', u.state === 'waiting' || pct == null);
+    bar.style.setProperty('--p', `${pct ?? 0}%`);
+    chip.title = u.state === 'waiting'
+      ? 'Waiting to upload to Google Drive… Click to stop.'
       : `Uploading to Drive${u.total ? ` ${formatSize(u.sent)} of ${formatSize(u.total)}` : ''}. Click to stop.`;
-  } else if (u?.state === 'done') {
-    btn.classList.add('done');
-    btn.title = `Saved to Google Drive${u.folder ? ` in ${u.folder}` : ''} as ${u.name}. Click to open it in Drive.`;
-  } else if (u?.state === 'failed') {
-    btn.classList.add('failed');
-    btn.title = `Couldn't save to Drive: ${u.error || 'unknown error'}. Click to try again.`;
+  } else if (u.state === 'done') {
+    chip.classList.add('done');
+    chip.innerHTML = `${drive}<span>In Drive</span>`;
+    chip.title = `Saved to Google Drive${u.folder ? ` in ${u.folder}` : ''} as ${u.name}. Click to open it in Drive.`;
+  } else if (u.state === 'failed') {
+    chip.classList.add('failed');
+    chip.innerHTML = `${drive}<span>Failed · retry</span>`;
+    chip.title = `Couldn't save to Drive: ${u.error || 'unknown error'}. Click to try again.`;
   } else {
-    btn.title = 'Save to Google Drive';
+    chip.hidden = true;
   }
 }
 
@@ -648,8 +1040,11 @@ function noteUpload(u) {
   const prev = uploads.get(u.url);
   if (prev && prev.id !== u.id && prev.startedAt > u.startedAt) return; // an older attempt
   uploads.set(u.url, u);
-  const btn = driveButtons.get(u.url);
-  if (btn) showUpload(btn, u);
+  if (u.convert === 'ttf' && u.state === 'done' && prev?.state !== 'done' && /\.otf$/i.test(u.name || '')) {
+    flashTitle(null, `${u.name} was saved as OTF: its letters can't be stored in a TTF.`, 8000);
+  }
+  const row = driveButtons.get(u.url);
+  if (row?.isConnected) showUpload(row, u);
   updateDriveAll();
 }
 
@@ -659,7 +1054,11 @@ function updateDriveAll() {
   if (btn.dataset.flash) return;
   const active = [...uploads.values()].filter(isActive).length;
   btn.classList.toggle('stopping', active > 0);
-  btn.querySelector('span').textContent = active ? `Stop (${active})` : driveLabel();
+  btn.querySelector('.lbl').textContent = active ? `Stop (${active})` : driveLabel();
+  const n = btn.querySelector('.n');
+  const picked = active ? 0 : downloadTargets().picked.length;
+  n.hidden = !picked;
+  n.textContent = picked;
   if (active) { btn.disabled = false; btn.title = `Stop ${active > 1 ? `all ${active} uploads` : 'the upload'} to Google Drive`; }
 }
 
@@ -688,10 +1087,12 @@ function showStream(btn, job) {
   btn.classList.toggle('stopping', job.state === 'joining');
   if (job.state === 'joining') {
     const pct = job.pieces ? Math.min(99, Math.floor((job.got / job.pieces) * 100)) : 0;
-    btn.textContent = `${pct}% · Stop`;
+    dlFace(btn, 'download', `${pct}%`);
+    btn.style.setProperty('--p', `${pct}%`);
     btn.title = `Joining the stream: ${job.got || 0} of ${job.pieces || '?'} pieces. Click to stop.`;
   } else {
-    btn.textContent = 'Download';
+    btn.style.removeProperty('--p');
+    dlFace(btn);
     btn.title = job.state === 'done'
       ? job.separateSound ? 'Saved as two files: the video and its sound (this stream keeps them apart).' : 'Saved.'
       : job.state === 'failed' ? job.error || 'The stream could not be saved' : '';
@@ -706,11 +1107,12 @@ function noteStream(job) {
   if (!btn?.isConnected) return;
   showDownload(btn, row.item);
   if (before === 'joining' && job.state !== 'joining') {
-    flash(btn, job.state === 'done' ? (job.separateSound ? 'Saved (2 files)' : 'Saved') : job.state === 'stopped' ? 'Stopped' : 'Failed', 2400);
+    dlFlash(btn, job.state === 'done', job.state === 'done' ? (job.separateSound ? 'Saved (2 files)' : 'Saved') : job.state === 'stopped' ? 'Stopped' : 'Failed', 2400);
   }
 }
 
 function flash(button, text, ms = 1400) {
+  if (button.classList.contains('icon')) return iconDone(button, text);
   const original = button.dataset.label || button.textContent;
   button.dataset.label = original;
   button.textContent = text;
@@ -719,6 +1121,7 @@ function flash(button, text, ms = 1400) {
 
 // ---------- render ----------
 
+let noteTimer = null; // hides the orange note under the header
 let clipFocus = null; // the clip box being typed in, kept across re-renders
 
 function render() {
@@ -728,11 +1131,16 @@ function render() {
     ? { cls: fe.classList.contains('clip-from') ? '.clip-from' : '.clip-to', start: fe.selectionStart, end: fe.selectionEnd }
     : null;
 
-  document.querySelector('[data-count="all"]').textContent = pool().length;
-  for (const k of ['audio', 'video', 'image']) {
-    document.querySelector(`[data-count="${k}"]`).textContent = pool().filter((i) => i.kind === k).length;
+  const listable = pool().filter((i) => i.kind !== 'font' || allFonts || i.loaded);
+  document.querySelector('[data-count="all"]').textContent = listable.filter((i) => i.kind !== 'font').length;
+  for (const k of ['audio', 'video', 'image', 'font']) {
+    document.querySelector(`[data-count="${k}"]`).textContent = listable.filter((i) => i.kind === k).length;
   }
-  $('#count').textContent = `${pool().length} found`;
+  $('#count').textContent = `${listable.length} found`;
+  const onFonts = filter === 'font';
+  $('#hideSmall').parentElement.hidden = onFonts;
+  $('#allFontsBox').hidden = !onFonts;
+  $('#fontNote').hidden = !onFonts || !shown.length;
   // Forget ticks on files that are no longer listed.
   const listed = new Set(pool().map((i) => i.url));
   for (const url of selected) if (!listed.has(url)) selected.delete(url);
@@ -770,15 +1178,23 @@ function render() {
   const searching = query && pool().some(inTab);
   $('#emptyTitle').textContent = searching ? `Nothing matches "${query}".` : EMPTY[filter][0];
   $('#emptyHint').textContent = EMPTY[filter][1];
+  const unloaded = onFonts && !allFonts ? pool().filter((i) => i.kind === 'font').length : 0;
+  if (unloaded && !searching) $('#emptyHint').textContent = `The page names ${unloaded} font ${unloaded === 1 ? 'file' : 'files'} but hasn't loaded any. Turn on "Show all files" to list them.`;
   $('#emptyHint').hidden = !!searching;
 
+  lazyFonts.disconnect();
+  let family = null;
   shown.forEach((item, index) => {
+    if (onFonts && familyOf(item) !== family) {
+      family = familyOf(item);
+      listEl.append(familyHeader(family, shown.filter((i) => familyOf(i) === family)));
+    }
     const row = rowTpl.content.firstElementChild.cloneNode(true);
     const name = fileNameFor(item, index);
 
     const badge = row.querySelector('.badge');
     const tag = typeTag(item);
-    badge.textContent = tag === 'other' ? { audio: 'aud', video: 'vid', image: 'img' }[item.kind] : tag;
+    badge.textContent = tag === 'other' ? { audio: 'aud', video: 'vid', image: 'img', font: 'font' }[item.kind] : tag;
     badge.classList.add(item.kind);
     if (item.stream === 'page') badge.classList.add('page');
 
@@ -791,15 +1207,25 @@ function render() {
     row.querySelector('.name').textContent = name;
     row.querySelector('.name').title = item.url;
     row.dataset.url = item.url;
+    const [brandName, , brand, onBrand] = brandOf(item);
+    if (item.kind === 'video') {
+      row.classList.add('video-card');
+      row.style.setProperty('--brand', brand);
+      row.style.setProperty('--on-brand', onBrand);
+    }
     if (item.stream === 'page') {
       const h = item.page || {};
+      row.classList.add('page-video');
+      const site = row.querySelector('.site');
+      site.hidden = false;
+      site.querySelector('span').textContent = brandName || h.site || hostOf(item.url).replace(/^(www|m)\./, '').split('.')[0] || 'Video';
       const picker = setupQuality(row.querySelector('.quality'), item);
       row.querySelector('.meta').textContent = [
         item.pending ? 'asking yt-dlp…' : item.error ? 'can\'t be saved' : '',
         !picker && h.qualities?.[0] ? `${h.qualities[0].height}p` : '',
         h.audioOnly ? 'sound only' : '',
         h.duration ? formatDuration(h.duration) : '',
-        hostOf(item.url),
+        h.site ? '' : hostOf(item.url),
       ].filter(Boolean).join(' · ');
       row.querySelector('.meta').title = item.error || '';
     } else if (item.stream) {
@@ -824,6 +1250,8 @@ function render() {
     ].filter(Boolean).join(' · ');
     }
 
+    if (item.kind === 'font') setupFontRow(row, item);
+
     dlButtons.set(item.url, { btn: row.querySelector('.dl'), item });
     showDownload(row.querySelector('.dl'), item);
     row.querySelector('.dl').addEventListener('click', async (e) => {
@@ -845,29 +1273,28 @@ function render() {
       }
       if (viaHelper(item)) {
         btn.disabled = true;
-        btn.textContent = 'Sending…';
+        dlFace(btn, 'spin');
         try {
           await sendToHelper([[item, index]]);
         } catch (err) {
           btn.disabled = false;
-          btn.textContent = 'Download';
-          btn.title = err.message;
-          flash(btn, 'Failed', 2400);
+          dlFlash(btn, false, err.message, 2400);
         }
         return; // progress comes from the helper
       }
       if (item.stream) {
-        try { await download(item, index); } catch (err) { btn.title = err.message; flash(btn, 'Failed', 2400); }
+        try { await download(item, index); } catch (err) { dlFlash(btn, false, err.message, 2400); }
         return; // progress comes from the background
       }
+      const format = item.kind === 'font' ? await askFontType(btn, [item]) : 'original';
+      if (!format) return;
       btn.disabled = true;
       try {
-        await download(item, index);
-        flash(btn, 'Started');
+        await download(item, index, format);
+        dlFlash(btn, true, 'Download started');
       } catch (err) {
         console.error(err);
-        btn.title = err.message; // why it failed, on hover
-        flash(btn, 'Failed', 2400);
+        dlFlash(btn, false, err.message, 2400); // why it failed, on hover
       } finally {
         setTimeout(() => { btn.disabled = false; }, 1400);
       }
@@ -879,7 +1306,8 @@ function render() {
     pick.addEventListener('change', () => {
       if (pick.checked) selected.add(item.url); else selected.delete(item.url);
       row.classList.toggle('selected', pick.checked);
-      updateFooter();
+      if (item.kind === 'font') render(); // the family's own tick follows
+      else updateFooter();
     });
 
     const play = row.querySelector('.play');
@@ -887,33 +1315,36 @@ function render() {
     if (preview.url === item.url) { preview.btn = play; setPlayState(preview.state); }
     play.addEventListener('click', () => togglePreview(item, play));
 
-    row.querySelector('.copy').addEventListener('click', async (e) => {
-      await navigator.clipboard.writeText(item.url);
-      iconDone(e.currentTarget, 'Copied!');
-    });
+    const copyBtn = row.querySelector('.copy');
+    copyBtn.title = copyable(item) ? 'Copy the image (paste it anywhere)' : 'Copy link';
+    copyBtn.querySelector('use').setAttribute('href', copyable(item) ? '#i-copy-image' : '#i-copy');
+    copyBtn.setAttribute('aria-label', copyable(item) ? 'Copy image' : 'Copy link');
+    copyBtn.addEventListener('click', (e) => copyItem(item, e.currentTarget));
 
-    const driveBtn = row.querySelector('.drive');
-    driveBtn.hidden = item.stream === 'dash' || item.stream === 'page'; // only SnapBox Helper can save these
-    driveButtons.set(item.url, driveBtn);
-    showUpload(driveBtn, uploads.get(item.url));
-    driveBtn.addEventListener('click', async () => {
+    const upChip = row.querySelector('.up-chip');
+    driveButtons.set(item.url, row);
+    showUpload(row, uploads.get(item.url));
+    upChip.addEventListener('click', async () => {
       const u = uploads.get(item.url);
       if (isActive(u)) { chrome.runtime.sendMessage({ type: 'drive-cancel', id: u.id }); return; }
       if (u?.state === 'done' && u.link) {
         chrome.tabs.create({ url: u.link, index: tabIndex + 1, openerTabId: tabId ?? undefined });
         return;
       }
-      try {
-        await driveMany([[item, index]]);
+      const format = item.kind === 'font' ? await askFontType(upChip, [item]) : 'original';
+      if (!format) return;
+      try { // failed: try again
+        await driveMany([[item, index]], format);
       } catch (err) {
         noteUpload({ id: 'local', url: item.url, state: 'failed', error: err.message, startedAt: Date.now() });
       }
     });
 
+    setupSound(row, item);
     setupClip(row, item, index);
 
     // Opens the file itself in a new tab, where Chrome shows its own player or viewer.
-    row.querySelector('.open').hidden = item.stream === 'page'; // it's the page you're on
+    row.querySelector('.open').hidden = item.stream === 'page' || item.kind === 'font'; // it's the page you're on, or has no viewer
     row.querySelector('.open').addEventListener('click', () => {
       chrome.tabs.create({ url: item.url, index: tabIndex + 1, openerTabId: tabId ?? undefined });
     });
@@ -937,14 +1368,15 @@ function updateFooter() {
   const { shown, picked } = downloadTargets();
   const btn = $('#downloadAll');
   btn.disabled = shown.length === 0;
-  btn.textContent = picked.length
-    ? `Download selected (${picked.length})`
-    : shown.length > 1 ? `Download all (${shown.length})` : 'Download all';
+  btn.querySelector('.lbl').textContent = picked.length
+    ? `Download ${picked.length} selected`
+    : shown.length > 1 ? `Download all · ${shown.length}` : 'Download';
+  btn.title = picked.length ? `Download the ${picked.length} selected` : `Download ${shown.length > 1 ? `all ${shown.length}` : 'it'}`;
   const drive = $('#driveAll');
   drive.disabled = shown.length === 0;
   drive.title = picked.length
     ? `Save the ${picked.length} selected to Google Drive`
-    : `Save ${shown.length > 1 ? `all ${shown.length}` : 'it'} to Google Drive`;
+    : `Save ${shown.length > 1 ? `all ${shown.length}` : 'it'} to Google Drive (tick rows to save only those)`;
   updateDriveAll();
   const all = $('#selectAll');
   all.disabled = shown.length === 0;
@@ -971,7 +1403,7 @@ const lazyVideos = new IntersectionObserver((entries) => {
 }, { root: $('main'), rootMargin: '120px' });
 
 function thumbFor(item, row) {
-  if (item.kind === 'audio') return null;
+  if (item.kind === 'audio' || item.kind === 'font') return null;
   if (item.stream === 'page') {
     if (!item.poster) return null;
     let img = thumbCache.get(item.url);
@@ -1203,17 +1635,14 @@ async function updateMemory() {
   $('.seg.files').style.width = pct(s.heldBytes);
   $('.seg.lists').style.width = pct(s.listsBytes);
   $('.seg.scripts').style.width = pct(scripts);
-  $('#memFiles').textContent = formatSize(s.heldBytes) || '0 B';
-  $('#memLists').textContent = formatSize(s.listsBytes) || '0 B';
-  $('#memScripts').textContent = formatSize(scripts) || '0 B';
 
   const bar = $('#memBar');
   bar.classList.toggle('warn', total / scale > 0.5);
   bar.classList.toggle('high', total / scale > 0.8);
-  bar.title =
-    `Held files: ${s.heldCount} file(s) fetched and waiting to be saved, or playing as a preview\n` +
-    `Lists: found files for ${s.listsTabs} tab(s), ${s.listsItems} entries\n` +
-    `Scripts: JavaScript memory of the popup, background${s.offscreenOpen ? ' and helper page' : ''} (Chrome rounds this)\n` +
+  bar.title = $('#memTotal').title =
+    `Held files (blue): ${formatSize(s.heldBytes) || '0 B'}, ${s.heldCount} file(s) fetched and waiting to be saved, or playing as a preview\n` +
+    `Lists (green): ${formatSize(s.listsBytes) || '0 B'}, found files for ${s.listsTabs} tab(s), ${s.listsItems} entries\n` +
+    `Scripts (grey): ${formatSize(scripts) || '0 B'}, JavaScript memory of the popup, background${s.offscreenOpen ? ' and helper page' : ''} (Chrome rounds this)\n` +
     `Full bar = ${formatSize(scale)}`;
 }
 
@@ -1251,8 +1680,9 @@ async function refresh() {
 let userPickedTab = false;
 
 function autoPickTab() {
-  if (userPickedTab || !pool().length) return;
-  const has = (k) => (k === 'all' ? pool().length > 0 : pool().some((i) => i.kind === k));
+  const media = pool().filter((i) => i.kind !== 'font'); // never jumps to Fonts by itself
+  if (userPickedTab || !media.length) return;
+  const has = (k) => (k === 'all' ? true : pool().some((i) => i.kind === k));
   if (has(filter)) return;
   const kinds = ['audio', 'video', 'image'].filter(has);
   setFilter(kinds.length === 1 ? kinds[0] : 'all', { remember: false }); // your saved choice stays
@@ -1262,7 +1692,7 @@ function autoPickTab() {
 
 function setFilter(next, { remember = true } = {}) {
   const before = filter;
-  filter = ['all', 'audio', 'video', 'image'].includes(next) ? next : 'all';
+  filter = ['all', 'audio', 'video', 'image', 'font'].includes(next) ? next : 'all';
   if (filter !== before) {
     selectedTags.clear(); // each tab has its own types
     if (expanded.url) closeExpanded();
@@ -1297,14 +1727,20 @@ $('#hideSmall').addEventListener('change', (e) => {
   render();
 });
 
+$('#allFonts').addEventListener('change', (e) => {
+  allFonts = e.target.checked;
+  render();
+});
+
 $('#rescan').addEventListener('click', async (e) => {
+  const btn = e.currentTarget; // gone from the event after the await
   try {
     await chrome.tabs.sendMessage(tabId, { type: 'rescan' });
   } catch {
     // No content script here (chrome:// pages, the Web Store, or a tab opened
     // before the extension was installed — reload that tab).
   }
-  flash(e.currentTarget, 'Scanned', 900);
+  flash(btn, 'Scanned', 900);
   setTimeout(refresh, 500);
 });
 
@@ -1320,13 +1756,16 @@ $('#helperNoteHow').addEventListener('click', () => {
 $('#downloadAll').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   const { shown, targets } = downloadTargets();
+  const label = btn.querySelector('.lbl');
+  const format = filter === 'font' ? await askFontType(btn, targets) : 'original';
+  if (!format) return;
   btn.disabled = true;
-  btn.textContent = `Downloading ${targets.length}…`;
+  label.textContent = `Downloading ${targets.length}…`;
   let ok = 0;
   try {
-    ({ started: ok } = await downloadMany(targets.map((item) => [item, shown.indexOf(item)])));
+    ({ started: ok } = await downloadMany(targets.map((item) => [item, shown.indexOf(item)]), format));
   } catch (err) { console.error(err); btn.title = err.message; }
-  btn.textContent = `Started ${ok} of ${targets.length}`;
+  label.textContent = `Started ${ok} of ${targets.length}`;
   for (const item of targets) selected.delete(item.url);
   setTimeout(render, 1600);
 });
@@ -1340,11 +1779,13 @@ $('#driveAll').addEventListener('click', async (e) => {
     return;
   }
   const { shown, targets } = downloadTargets();
-  const label = btn.querySelector('span');
+  const label = btn.querySelector('.lbl');
+  const format = filter === 'font' ? await askFontType(btn, targets) : 'original';
+  if (!format) return;
   btn.dataset.flash = '1';
   btn.disabled = true;
   try {
-    const res = await driveMany(targets.map((item) => [item, shown.indexOf(item)]));
+    const res = await driveMany(targets.map((item) => [item, shown.indexOf(item)]), format);
     label.textContent = res?.queued ? `${res.queued.length} queued` : 'Drive';
   } catch (err) {
     console.error(err);
@@ -1371,11 +1812,12 @@ $('#pick').addEventListener('click', async () => {
   window.close();
 });
 
-function flashTitle(_btn, text) {
+function flashTitle(_btn, text, ms = 3000) {
   const note = $('#pickNote');
   note.textContent = text;
   note.hidden = false;
-  setTimeout(() => { note.hidden = true; }, 3000);
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => { note.hidden = true; }, ms);
 }
 
 /** Ticks what the picker picked, shows it and scrolls to it. */
@@ -1406,7 +1848,7 @@ async function applyPicks() {
 // ---------- Drive folder menu ----------
 
 function destName(t = driveDest.target) {
-  if (t.mode === 'byType') return 'Sounds / Videos / Images';
+  if (t.mode === 'byType') return 'Sounds / Videos / Images / Fonts';
   if (t.mode === 'folder') return t.name || 'folder';
   return driveDest.mainName;
 }
@@ -1456,7 +1898,7 @@ function renderFolderMenu() {
     name.textContent = label;
     b.append(check, name);
     if (hint) { const s = document.createElement('small'); s.textContent = hint; b.append(s); }
-    if (target.mode === 'byType') b.title = 'Sounds go to Sounds, videos to Videos, images to Images (inside the main folder)';
+    if (target.mode === 'byType') b.title = 'Sounds go to Sounds, videos to Videos, images to Images, fonts to Fonts (inside the main folder)';
     b.addEventListener('click', () => chooseDest(target));
     body.append(b);
   };

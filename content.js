@@ -2,7 +2,8 @@
 // Scans the page for <audio>, <video>, <source>, images and links to media
 // files, and the addresses of stream manifests (HLS .m3u8, DASH .mpd), and
 // reports them to the background worker. Rescans when the page changes. For
-// images it reports the largest version the page offers.
+// images it reports the largest version the page offers. Web fonts come from
+// the page's stylesheets (@font-face).
 
 (() => {
   if (window.__mediaFetcherLoaded) return;
@@ -15,6 +16,10 @@
 
   let seen = new Set();
   let scannedScripts = new WeakSet(); // inline scripts are read once each
+  let scannedSheets = new WeakMap(); // stylesheet -> its rule count when last read
+  let seenFonts = new Set(); // font faces, stylesheets and loaded font files already reported
+  let freshFonts = false; // the next report comes from a Rescan
+  const FONT_EXT = /\.(woff2?|ttf|otf|ttc)$/i;
 
   // An audio/video address inside attribute values or script data:
   // absolute (https://…) or site-relative (/…), ending in a media extension.
@@ -104,7 +109,66 @@
     return { url, width: img.naturalWidth || null, height: img.naturalHeight || null };
   }
 
+  /** Reports the page's @font-face rules, and stylesheets only the background can read. */
+  function collectFonts() {
+    const faces = [];
+    const sheets = [];
+    const loaded = [];
+    const once = (key) => !seenFonts.has(key) && !!seenFonts.add(key);
+    const base = (sheet) => sheet.href || sheet.ownerNode?.baseURI || document.baseURI;
+
+    const readSheet = (sheet, depth) => {
+      if (!sheet || depth > 5) return true;
+      let rules;
+      try {
+        rules = sheet.cssRules;
+      } catch { // another site's stylesheet: the page may use it but not read it
+        if (/^https?:/i.test(sheet.href || '') && once(`sheet ${sheet.href}`)) sheets.push(sheet.href);
+        return true;
+      }
+      if (!rules || scannedSheets.get(sheet) === rules.length) return true;
+      const complete = readRules(rules, base(sheet), depth);
+      if (complete) scannedSheets.set(sheet, rules.length);
+      return complete;
+    };
+    const readRules = (rules, from, depth) => {
+      let complete = true;
+      for (const rule of rules) {
+        if (rule instanceof CSSFontFaceRule) {
+          const get = (p) => rule.style.getPropertyValue(p);
+          // Fonts written into the stylesheet itself (data:) can be megabytes: leave them out.
+          const src = get('src').replace(/url\(\s*["']?data:[^)]*\)/gi, 'none');
+          if (!/url\(/i.test(src) || src.length > 8000) continue;
+          const face = { family: get('font-family'), src, weight: get('font-weight'), style: get('font-style'), range: get('unicode-range').slice(0, 4000), base: from };
+          if (once(`face ${JSON.stringify(face)}`)) faces.push(face);
+        } else if (rule instanceof CSSImportRule) {
+          if (!rule.styleSheet) complete = false; // still loading: read this sheet again later
+          else complete = readSheet(rule.styleSheet, depth + 1) && complete;
+        } else if (rule.cssRules?.length && !(rule instanceof CSSStyleRule)) { // @media, @supports, @layer
+          complete = readRules(rule.cssRules, from, depth) && complete;
+        }
+      }
+      return complete;
+    };
+    for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) readSheet(sheet, 0);
+
+    // Which font files the browser really loaded (also ones that came from its cache).
+    for (const e of performance.getEntriesByType('resource')) {
+      let path;
+      try { path = new URL(e.name).pathname; } catch { continue; }
+      if ((FONT_EXT.test(path) || (e.initiatorType === 'css' && !IMAGE_EXT.test(path))) && once(`loaded ${e.name}`)) loaded.push(e.name);
+    }
+
+    if (!faces.length && !sheets.length && !loaded.length && !freshFonts) return;
+    const fresh = freshFonts;
+    freshFonts = false;
+    try {
+      chrome.runtime.sendMessage({ type: 'page-fonts', faces, sheets, loaded, fresh }).catch(() => {});
+    } catch {} // the extension was reloaded; collect() stops the scanning
+  }
+
   function collect() {
+    collectFonts();
     const found = [];
     const add = (rawUrl, kind, label, extra = {}) => {
       if (!rawUrl) return;
@@ -234,6 +298,8 @@
   for (const ev of ['loadstart', 'play', 'load']) {
     document.addEventListener(ev, scheduleScan, true);
   }
+
+  document.fonts?.addEventListener('loadingdone', scheduleScan);
 
   // ---------- page picker ----------
   // Started from the popup's wand: hover shows what SnapBox would take, a
@@ -521,6 +587,9 @@
     if (msg?.type === 'rescan') {
       seen = new Set();
       scannedScripts = new WeakSet();
+      scannedSheets = new WeakMap();
+      seenFonts = new Set();
+      freshFonts = true;
       collect();
       sendResponse(true);
     }

@@ -197,11 +197,11 @@ async function driveFolderId(token) {
 
 // ---------- choosing a folder ----------
 // Uploads go to the main folder, to a folder made inside it, or (by type) to
-// Sounds / Videos / Images inside it. drive.file only lets SnapBox see folders
+// Sounds / Videos / Images / Fonts inside it. drive.file only lets SnapBox see folders
 // it created itself, so these are the only folders it can offer.
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const TYPE_FOLDERS = { audio: 'Sounds', video: 'Videos', image: 'Images' };
+const TYPE_FOLDERS = { audio: 'Sounds', video: 'Videos', image: 'Images', font: 'Fonts' };
 
 // Folder lookups-then-creates take turns, so two quick uploads can't both
 // decide "Videos doesn't exist yet" and make two of it.
@@ -329,7 +329,8 @@ async function startDriveUploads(items) {
       url: it.url.split('#')[0],
       name: String(it.filename || 'media').slice(0, 200),
       pageUrl: it.pageUrl || '',
-      kind: ['audio', 'video', 'image'].includes(it.kind) ? it.kind : '',
+      kind: ['audio', 'video', 'image', 'font'].includes(it.kind) ? it.kind : '',
+      ...(it.kind === 'font' && ['ttf', 'otf'].includes(it.convert) && { convert: it.convert }),
       ...(findItem(it.url.split('#')[0])?.stream === 'hls' && { hls: findItem(it.url.split('#')[0]).hls }),
       state: 'waiting',
       sent: 0,
@@ -369,7 +370,7 @@ async function startDriveUploads(items) {
       await toOffscreen({
         type: 'drive-start',
         token,
-        jobs: send.map(({ id, url, name, folderId, hls }) => ({ id, url, name, folderId, hls })),
+        jobs: send.map(({ id, url, name, folderId, hls, convert }) => ({ id, url, name, folderId, hls, convert })),
       });
     } catch (e) {
       console.warn('[SnapBox] Drive', e);
